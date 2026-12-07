@@ -46,5 +46,9 @@ build-windows   305  16200
 # ROW MOVED WITH IT, from 80 / 3,950: cold, 100 / 4,778 on ubuntu and
 # 104 / 4,950 on macOS (run 37480343568), plus a third.
 clippy            3    250
-test            139   6600
+# MEASURED 2026-12-07 on macOS (run 47856789323, job macos-latest): the test
+# tier passed and printed 6,709 bytes against the 6,600 row, so the row was
+# already under the measurement. 8,950 is that measurement plus a third, the
+# same rule the rows above it follow.
+test            139   8950
 matrix          660  39900
