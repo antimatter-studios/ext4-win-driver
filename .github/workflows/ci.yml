@@ -204,6 +204,13 @@ jobs:
       # repository keeps no copy of them.
       - run: bash ../rust-fs-core/scripts/family-check.sh
 
+      # BUILD BEFORE THE TIER. The cache is keyed on every Cargo.lock, so a
+      # dependency change arrives cold and `cargo check` prints a Compiling
+      # line per dependency into the budgeted tier — which is measured warm.
+      # rust-fs-core#155 is the same fix in the other repositories.
+      - name: build before the tiers
+        run: cargo build --locked --no-default-features --all-targets
+
       # EACH STEP IS A QUIET TIER: ../rust-fs-core/scripts/tier.sh writes the whole run to
       # tmp/logs/<tier>.log, prints one verdict line, and fails a passing
       # run that printed more than its measured budget (exit 65). The logs
@@ -247,7 +254,14 @@ jobs:
             target
           key: windows-cargo-${{ hashFiles('**/Cargo.lock') }}
 
-      - name: cargo check --features mount,service
+      # BUILD BEFORE THE TIER, for the same reason as the portable job: a
+      # Cargo.lock change is a cache miss, and the cold compile belongs
+      # outside the warm-measured budget.
+      - name: build before the tier
+        shell: bash
+        run: cargo check --locked --features mount,service --target x86_64-pc-windows-gnullvm
+
+      - name: check (windows, mount + service)
         shell: bash
         run: bash ../rust-fs-core/scripts/tier.sh --refuse-skips check-windows -- cargo check --locked --features mount,service --target x86_64-pc-windows-gnullvm
 
