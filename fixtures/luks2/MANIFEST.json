@@ -1,0 +1,45 @@
+{
+  "_doc": "Expected contents of luks2-basic.img, a LUKS2 volume made by cryptsetup (never by this project's code) on Linux. The file hashes below were computed from the generating data, independently of the image; after the image is built they must equal what the kernel mount reports. The 'image' entry is added when the image is built.",
+  "cryptsetup": "cryptsetup luksFormat --type luks2 --pbkdf argon2id --cipher aes-xts-plain64 --key-size 512 --luks2-keyslots-size 512K --sector-size 512 --pbkdf-memory 65536 --pbkdf-parallel 2 --iter-time 100 --batch-mode --key-file passphrase.txt luks2-basic.img",
+  "build": [
+    "truncate -s 8M luks2-basic.img",
+    "cryptsetup luksFormat ... (above)",
+    "cryptsetup open --key-file passphrase.txt luks2-basic.img luksbasic",
+    "mkfs.ext4 -q -L LUKS2BASIC /dev/mapper/luksbasic",
+    "mount /dev/mapper/luksbasic /mnt/x; write the files below through the kernel mount; umount; cryptsetup close luksbasic"
+  ],
+  "passphrase_files": {
+    "passphrase.txt": {
+      "size": 28,
+      "sha256": "c4bbcb1fbec99d65bf59d85c8cb62ee2db963f0fe106f483d9afa73bd4e39a8a",
+      "note": "unlocks the image; no trailing newline"
+    },
+    "wrong-passphrase.txt": {
+      "size": 30,
+      "sha256": "273a966f345b98622e1d112b16ca1c3341c37ab277cd7d7ab5423c69016632a9",
+      "note": "does not unlock the image; no trailing newline"
+    }
+  },
+  "files": {
+    "/hello.txt": {
+      "size": 26,
+      "sha256": "14eabcc87c9a4bfa2fc74a0b6df43f260991d06efdd5d73c022414012ffb1633",
+      "content": "hello from a luks2 volume\\n"
+    },
+    "/subdir/nested.txt": {
+      "size": 20,
+      "sha256": "3ec2c92ba72317fab867c7a11f0d64b643f83ee3f50c23fd9cb948a77027bae3",
+      "content": "nested inside luks2\\n"
+    },
+    "/big.bin": {
+      "size": 100000,
+      "sha256": "db8f1d69251d95e2c88268d3c540533cc5182e0e33065a6f3f322f606a574489",
+      "content": "bytes i % 256 for i in 0..100000"
+    }
+  },
+  "image": {
+    "path": "luks2-basic.img",
+    "size": 8388608,
+    "sha256": "6ac0b5ff5c9c3534de4de705b7c3d16ba3c3f18467198427a89f8d1d98751954"
+  }
+}

@@ -149,6 +149,39 @@ Watch mode (foreground variant of the service, useful for dev / debugging):
 ext4 watch                                  # foreground; logs each arrival
 ```
 
+## LUKS2 (read-only)
+
+A LUKS2 volume is detected automatically — `--part` or not — and unlocked
+with a passphrase, so the same commands browse it:
+
+```
+ext4 ls  <image> / --luks-passphrase-file key.txt
+ext4 cat <image> /hello.txt --luks-passphrase-file key.txt
+ext4 mount <whole-disk.img> --part 2 --drive X: --luks-passphrase-file key.txt
+```
+
+A default (no `--ro`, no `--rw`) mount of a LUKS2 volume proceeds read-only
+and prints one `note: LUKS2 volume mounted read-only` line. `--rw` on one is
+refused — LUKS2 support is read-only, so nothing is mounted read-write and
+the write path is never attached.
+
+The passphrase file's bytes are the passphrase **verbatim**: no trailing
+newline is stripped, so `printf '%s' secret > key.txt` and
+`echo secret > key.txt` are different passphrases. With no
+`--luks-passphrase-file` and a terminal on stdin, the driver prompts for
+one; with no file and no terminal (a service, a script) it refuses and
+names the flag. The passphrase is never printed and is wiped after use.
+
+Supported: LUKS2 headers, keyslot KDFs argon2id, argon2i and
+pbkdf2-sha256/pbkdf2-sha512, and `aes-xts-plain64` data segments with
+256- or 512-bit keys and 512–4096-byte sectors. Refused by name: LUKS1,
+non-`aes-xts` ciphers, integrity protection or a reencryption in progress,
+detached headers, and any keyslot or segment type not listed above.
+
+The auto-mount service unlocks LUKS only when a passphrase file is in its
+launcher command line (append ` --luks-passphrase-file <FILE>` to the
+`ext4-mount` CommandLine above); there is no stored-key flow yet.
+
 ## The skeleton split
 
 After v0.1.0 was working end-to-end, the platform plumbing was

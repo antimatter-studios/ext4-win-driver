@@ -231,6 +231,43 @@ host = "vm"
 command = "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File '{vm.harness_root}/scripts/vm/win-ls-via-mount.ps1' -BinaryCmd '{vm.workdir}/target/release/ext4.exe mount {vm.workdir}/{scenario.image} --drive {step.drive}: {step.rw_flag?} {step.extra?}' -ReadyLine 'ext4 mounted at' -Drive '{step.drive}' -Path '{step.path}' -ExpectNames '{step.expect_names_csv?}' -ExpectCount '{step.expect_count?}'"
 expect_exit = 0
 
+# ── LUKS2 (read-only) ────────────────────────────────────────────────────────
+#
+# The passphrase file is named in the template, not in a step's `extra`: the
+# runner expands a template ONCE, so a `{vm.workdir}` written inside a step's
+# `extra` value reaches the command line as the literal text `{vm.workdir}`.
+# `{step.passphrase_file}` is a path relative to {vm.workdir}, shipped there
+# by a ship-to-vm step. The file's bytes are the passphrase verbatim.
+
+[ops.stage-luks2-image]
+# Verifies fixtures/luks2/ against its MANIFEST.json and copies the image to
+# {image_dir}/{run_id}/ext4-luks2-basic.img (the name run-matrix.sh's cleanup
+# removes). The image is made by cryptsetup on Linux, never by our code.
+host = "host"
+command = "bash scripts/stage-luks2-fixture.sh {run_id}"
+expect_exit = 0
+
+[ops.win-ls-via-mount-luks]
+host = "vm"
+command = "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File '{vm.harness_root}/scripts/vm/win-ls-via-mount.ps1' -BinaryCmd '{vm.workdir}/target/release/ext4.exe mount {vm.workdir}/{scenario.image} --drive {step.drive}: --luks-passphrase-file {vm.workdir}/{step.passphrase_file}' -ReadyLine 'ext4 mounted at' -Drive '{step.drive}' -Path '{step.path}' -ExpectNames '{step.expect_names_csv?}' -ExpectCount '{step.expect_count?}'"
+expect_exit = 0
+
+[ops.win-cat-via-mount-luks]
+host = "vm"
+command = "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File '{vm.harness_root}/scripts/vm/win-cat-via-mount.ps1' -BinaryCmd '{vm.workdir}/target/release/ext4.exe mount {vm.workdir}/{scenario.image} --drive {step.drive}: --luks-passphrase-file {vm.workdir}/{step.passphrase_file}' -ReadyLine 'ext4 mounted at' -Drive '{step.drive}' -Path '{step.path}' -ExpectContent '{step.expect_content?}' -ExpectSize '{step.expect_size?}' -ExpectSha256 '{step.expect_sha256?}'"
+expect_exit = 0
+
+[ops.win-mount-must-fail]
+# The harness ships no op for "this mount must be refused": its vm ops all
+# mount and then act, and check only an exit code. This one passes only when
+# the mount exits non-zero by itself, never prints the ready line, leaves no
+# drive letter, and its output matches {step.expect_output} (a regex). The
+# script is consumer code (scripts/win-mount-must-fail.ps1), reaching the VM
+# with the source tree. `{step.rw_flag?}` is `--rw` or `__none__`.
+host = "vm"
+command = "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File '{vm.workdir}/scripts/win-mount-must-fail.ps1' -BinaryCmd '{vm.workdir}/target/release/ext4.exe mount {vm.workdir}/{scenario.image} --drive {step.drive}: {step.rw_flag?} --luks-passphrase-file {vm.workdir}/{step.passphrase_file}' -ReadyLine 'ext4 mounted at' -Drive '{step.drive}' -ExpectOutput '{step.expect_output}'"
+expect_exit = 0
+
 [ops.win-rename]
 host = "vm"
 command = "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File '{vm.harness_root}/scripts/vm/win-rename.ps1' -BinaryCmd '{vm.workdir}/target/release/ext4.exe mount {vm.workdir}/{scenario.image} --drive {step.drive}: {step.rw_flag?} {step.extra?}' -ReadyLine 'ext4 mounted at' -Drive '{step.drive}' -From '{step.from}' -To '{step.to}'"

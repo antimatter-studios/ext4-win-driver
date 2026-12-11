@@ -72,6 +72,7 @@ jobs:
           printf '%s\t%s\t%s\n' \
             rust-fs-core       "$(pin FS_CORE_URL)" "$(pin FS_CORE_REF)" \
             rust-fs-ext4       "$(pin FS_EXT4_URL)" "$(pin FS_EXT4_REF)" \
+            rust-disk-partitions "$(pin DISK_PARTITIONS_URL)" "$(pin DISK_PARTITIONS_REF)" \
             winfsp-fs-skeleton "$(pin SKELETON_URL)" "$(pin SKELETON_REF)" \
             fs-windows-test-harness "$(pin HARNESS_URL)" "$(pin HARNESS_REF)" \
             winfsp-rs          "$(pin WINFSP_RS_URL)" "$(pin WINFSP_RS_REF)" \

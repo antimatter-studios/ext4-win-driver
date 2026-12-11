@@ -18,6 +18,7 @@ fn parse_hex_or_dec(s: &str) -> Result<u32, String> {
 use winfsp_fs_skeleton::FsBackend;
 
 mod cmd;
+mod luks_io;
 mod mount;
 mod probe;
 
@@ -66,6 +67,11 @@ struct MountArgs {
     /// the same as omitting the flag.
     #[arg(long, short = 'p')]
     part: Option<usize>,
+    /// Read the LUKS2 passphrase from this file. The file's bytes are the
+    /// passphrase verbatim: no newline is stripped or added. LUKS2 volumes
+    /// are always mounted read-only.
+    #[arg(long)]
+    luks_passphrase_file: Option<PathBuf>,
 }
 
 #[derive(Subcommand)]
@@ -431,16 +437,14 @@ fn main() -> Result<()> {
             flags,
         } => cmd::fallocate(&mt, &path, offset, len, flags),
         #[cfg(all(windows, feature = "mount"))]
-        Cmd::Mount {
-            mt,
-            drive,
-            ro,
-            rw: _, // accepted for back-compat; RW is now the default
-        } => {
+        Cmd::Mount { mt, drive, ro, rw } => {
             let m = if ro {
                 mount::Mount::open(&mt)?
             } else {
-                mount::Mount::open_rw(&mt)?
+                // `rw` is what the user asked for; without either flag the
+                // mount is read-write by default, and that default is what
+                // a LUKS2 volume has to refuse-or-downgrade.
+                mount::Mount::open_rw(&mt, rw)?
             };
             mount::run(m, &drive)
         }
