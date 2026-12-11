@@ -1,0 +1,2 @@
+# The repo-wide *.img ignore would hide the fixture image.
+!*.img

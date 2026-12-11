@@ -25,6 +25,20 @@ anyhow = "1"
 # for non-windows hosts so it stays in [dependencies], not the
 # windows-only block.
 winfsp-fs-skeleton = { path = "../winfsp-fs-skeleton", default-features = false }
+# LUKS2 read-only support: `disk_partitions::luks` recognises a volume,
+# recovers its key from the passphrase, and serves the decrypted bytes as a
+# `BlockRead`. Pinned as a sibling in chores.yml like the rest of the family.
+# It path-depends on rust-fs-core, and so does this crate, so both must name
+# the same checkout or the link carries two copies of every `fs_core_*` C
+# symbol.
+rust-disk-partitions = { path = "../rust-disk-partitions", version = "0.7" }
+rust-fs-core = { path = "../rust-fs-core", version = "0.3.12" }
+# Passphrase prompt when no --luks-passphrase-file is given and stdin is a
+# terminal. Reads and writes the console directly, so a piped stdin (a test,
+# a service) is never mistaken for a passphrase.
+rpassword = "7"
+# The passphrase buffer is wiped on drop.
+zeroize = "1"
 
 [target.'cfg(windows)'.dependencies]
 # Aligned with winfsp-fs-skeleton's pin so cargo resolves a single
@@ -101,6 +115,11 @@ mount = ["dep:winfsp", "dep:winfsp-sys", "dep:windows", "dep:widestring"]
 # `launchctl-<arch>.exe` rather than linking WinFsp itself. On
 # non-Windows the subcommand handler is a stub.
 service = ["winfsp-fs-skeleton/service"]
+
+[dev-dependencies]
+# sha256 of what the CLI prints, for tests/luks2_cli.rs. The same crate the
+# LUKS reader uses, so the test and the driver agree on the digest it prints.
+sha2 = "0.10"
 
 [profile.release]
 lto = true

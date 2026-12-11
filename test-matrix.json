@@ -421,7 +421,7 @@
       "status": "pending",
       "image": "ext4-deep-extents.img",
       "_attempts": [],
-      "_notes": "Verify the sparse.bin file under deeper extent trees: 16 MiB logical size, regular-file type. Pairs with deep-extents-cat (which validates dense.txt content). Capture: ./target/release/ext4 stat ../rust-fs-ext4/test-disks/ext4-deep-extents.img /sparse.bin",
+      "_notes": "Verify the sparse.bin file under deeper extent trees: 8 MiB logical size, regular-file type. Pairs with deep-extents-cat (which validates dense.txt content). Capture: ./target/release/ext4 stat ../rust-fs-ext4/test-disks/ext4-deep-extents.img /sparse.bin",
       "recipe": [
         {
           "op": "build-ext4-image"
@@ -1082,6 +1082,159 @@
       ],
       "volume_params": {
         "image_type": "basic"
+      }
+    },
+    "luks2-ro-list": {
+      "status": "pending",
+      "image": "ext4-luks2-basic.img",
+      "_attempts": [],
+      "_notes": "Read-only LUKS2 mount. fixtures/luks2/luks2-basic.img is a cryptsetup-made LUKS2 volume (argon2id, aes-xts-plain64, 512-bit key) holding a kernel-written ext4; MANIFEST.json has the commands and the expected contents. The driver is given the passphrase with --luks-passphrase-file; the file's bytes are the passphrase verbatim. The image is staged by stage-luks2-image (checked against MANIFEST.json) and shipped with the passphrase file to {vm.workdir}.",
+      "recipe": [
+        {
+          "op": "stage-luks2-image"
+        },
+        {
+          "op": "ship-to-vm",
+          "src": "{image_dir}/{run_id}/ext4-luks2-basic.img",
+          "dest": "{vm.workdir}/ext4-luks2-basic.img"
+        },
+        {
+          "op": "ship-to-vm",
+          "src": "fixtures/luks2/passphrase.txt",
+          "dest": "{vm.workdir}/luks2-passphrase.txt"
+        },
+        {
+          "op": "win-ls-via-mount-luks",
+          "path": "/",
+          "expect_names_csv": ".,..,hello.txt,lost+found,subdir,big.bin",
+          "expect_count": "__none__",
+          "drive": "Z",
+          "passphrase_file": "luks2-passphrase.txt"
+        },
+        {
+          "op": "win-ls-via-mount-luks",
+          "path": "/subdir",
+          "expect_names_csv": ".,..,nested.txt",
+          "expect_count": "__none__",
+          "drive": "Z",
+          "passphrase_file": "luks2-passphrase.txt"
+        }
+      ],
+      "volume_params": {
+        "image_type": "luks2"
+      }
+    },
+    "luks2-ro-cat": {
+      "status": "pending",
+      "image": "ext4-luks2-basic.img",
+      "_attempts": [],
+      "_notes": "Contents read through a read-only LUKS2 mount match the sha256 and size the generating data gives (fixtures/luks2/MANIFEST.json). big.bin is 100000 bytes of i % 256, so it spans many 512-byte sectors and several ext4 blocks.",
+      "recipe": [
+        {
+          "op": "stage-luks2-image"
+        },
+        {
+          "op": "ship-to-vm",
+          "src": "{image_dir}/{run_id}/ext4-luks2-basic.img",
+          "dest": "{vm.workdir}/ext4-luks2-basic.img"
+        },
+        {
+          "op": "ship-to-vm",
+          "src": "fixtures/luks2/passphrase.txt",
+          "dest": "{vm.workdir}/luks2-passphrase.txt"
+        },
+        {
+          "op": "win-cat-via-mount-luks",
+          "path": "/hello.txt",
+          "expect_content": "__none__",
+          "expect_size": "26",
+          "expect_sha256": "14eabcc87c9a4bfa2fc74a0b6df43f260991d06efdd5d73c022414012ffb1633",
+          "drive": "Z",
+          "passphrase_file": "luks2-passphrase.txt"
+        },
+        {
+          "op": "win-cat-via-mount-luks",
+          "path": "/subdir/nested.txt",
+          "expect_content": "__none__",
+          "expect_size": "20",
+          "expect_sha256": "3ec2c92ba72317fab867c7a11f0d64b643f83ee3f50c23fd9cb948a77027bae3",
+          "drive": "Z",
+          "passphrase_file": "luks2-passphrase.txt"
+        },
+        {
+          "op": "win-cat-via-mount-luks",
+          "path": "/big.bin",
+          "expect_content": "__none__",
+          "expect_size": "100000",
+          "expect_sha256": "db8f1d69251d95e2c88268d3c540533cc5182e0e33065a6f3f322f606a574489",
+          "drive": "Z",
+          "passphrase_file": "luks2-passphrase.txt"
+        }
+      ],
+      "volume_params": {
+        "image_type": "luks2"
+      }
+    },
+    "luks2-wrong-passphrase-refused": {
+      "status": "pending",
+      "image": "ext4-luks2-basic.img",
+      "_attempts": [],
+      "_notes": "A passphrase that does not unlock any keyslot must be refused: the mount exits non-zero by itself, prints no ready line, leaves no drive letter, and says 'wrong passphrase'. win-mount-must-fail is consumer-side because the harness has no op for an expected mount failure that also reads the driver's message.",
+      "recipe": [
+        {
+          "op": "stage-luks2-image"
+        },
+        {
+          "op": "ship-to-vm",
+          "src": "{image_dir}/{run_id}/ext4-luks2-basic.img",
+          "dest": "{vm.workdir}/ext4-luks2-basic.img"
+        },
+        {
+          "op": "ship-to-vm",
+          "src": "fixtures/luks2/wrong-passphrase.txt",
+          "dest": "{vm.workdir}/luks2-wrong-passphrase.txt"
+        },
+        {
+          "op": "win-mount-must-fail",
+          "drive": "Z",
+          "rw_flag": "__none__",
+          "passphrase_file": "luks2-wrong-passphrase.txt",
+          "expect_output": "wrong passphrase"
+        }
+      ],
+      "volume_params": {
+        "image_type": "luks2"
+      }
+    },
+    "luks2-rw-refused": {
+      "status": "pending",
+      "image": "ext4-luks2-basic.img",
+      "_attempts": [],
+      "_notes": "LUKS2 support is read-only. Mounting with --rw and the RIGHT passphrase must be refused with an error that names read-only, and mount nothing.",
+      "recipe": [
+        {
+          "op": "stage-luks2-image"
+        },
+        {
+          "op": "ship-to-vm",
+          "src": "{image_dir}/{run_id}/ext4-luks2-basic.img",
+          "dest": "{vm.workdir}/ext4-luks2-basic.img"
+        },
+        {
+          "op": "ship-to-vm",
+          "src": "fixtures/luks2/passphrase.txt",
+          "dest": "{vm.workdir}/luks2-passphrase.txt"
+        },
+        {
+          "op": "win-mount-must-fail",
+          "drive": "Z",
+          "rw_flag": "--rw",
+          "passphrase_file": "luks2-passphrase.txt",
+          "expect_output": "read-only"
+        }
+      ],
+      "volume_params": {
+        "image_type": "luks2"
       }
     },
     "watch-volume-arrival-marker": {

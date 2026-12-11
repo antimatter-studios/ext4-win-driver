@@ -18,9 +18,75 @@ use std::os::raw::{c_int, c_void};
 use std::path::Path;
 use std::sync::Arc;
 
+use crate::luks_io;
 use crate::MountArgs;
 use winfsp_fs_skeleton::device::{BlockSource, FileSource};
 use winfsp_fs_skeleton::partition;
+
+/// The region of the image a mount reads: the whole device, or one
+/// partition slice of it.
+///
+/// Resolving this once, before any filesystem work, is what lets a LUKS2
+/// volume be recognised and unlocked in place of the plain image — and it
+/// is the same slice the ext4 mount reads, so the two cannot disagree about
+/// where the volume starts.
+struct Region {
+    src: Arc<dyn BlockSource>,
+    base: u64,
+    len: u64,
+    /// The partition kind for error messages (`"whole device"` when the
+    /// whole image is the region).
+    kind: String,
+}
+
+/// Open `image` read-only and resolve the region `part` selects.
+///
+/// `None` and `Some(0)` both mean the whole device — the watcher service
+/// passes `--part` unconditionally through its fixed launcher template and
+/// uses 0 for "no partition table".
+fn region(image: &Path, part: Option<usize>) -> Result<Region> {
+    let src: Arc<dyn BlockSource> = Arc::new(FileSource::open(image)?);
+    match part {
+        None | Some(0) => {
+            let len = src.size();
+            Ok(Region {
+                src,
+                base: 0,
+                len,
+                kind: "whole device".to_owned(),
+            })
+        }
+        Some(n) => {
+            let parts = partition::list_from_source(src.as_ref())
+                .with_context(|| format!("listing partitions in {image:?}"))?;
+            if parts.is_empty() {
+                bail!("no partitions found in {image:?}");
+            }
+            if n > parts.len() {
+                bail!("--part {n} out of range (1..={})", parts.len());
+            }
+            let p = &parts[n - 1];
+            let base = p.start_lba * 512;
+            let len = p.num_sectors * 512;
+            let end = base
+                .checked_add(len)
+                .ok_or_else(|| anyhow!("partition geometry overflows u64"))?;
+            if end > src.size() {
+                bail!(
+                    "partition {n} extends past device end: {end} > {} bytes",
+                    src.size()
+                );
+            }
+            let kind = p.kind.clone();
+            Ok(Region {
+                src,
+                base,
+                len,
+                kind,
+            })
+        }
+    }
+}
 
 /// RAII handle around `*mut fs_ext4_fs_t`.
 ///
@@ -53,6 +119,13 @@ unsafe impl Sync for Mount {}
 
 impl Mount {
     pub fn open(mt: &MountArgs) -> Result<Self> {
+        // A LUKS2 volume is decrypted here and mounted from the decrypted
+        // bytes, read-only. Anything else takes exactly the path it took
+        // before: the whole image through the C ABI's path mount, or a
+        // partition slice through the callback mount.
+        if let Some(m) = Self::open_luks_ro(mt)? {
+            return Ok(m);
+        }
         // Treat --part 0 as "no partition" (same as omitting the flag).
         // Lets the ExtFsWatcher service pass --part unconditionally
         // through the fixed WinFsp.Launcher CommandLine template.
@@ -62,17 +135,69 @@ impl Mount {
         }
     }
 
+    /// Unlock and mount the selected region when it is a LUKS2 volume.
+    /// `None` means the region is not LUKS2 and the caller should take its
+    /// usual path.
+    fn open_luks_ro(mt: &MountArgs) -> Result<Option<Self>> {
+        let Region { src, base, len, .. } = region(&mt.image, mt.part)?;
+        let Some(decrypted) = luks_io::unlock_if_luks(src, base, len, mt)? else {
+            return Ok(None);
+        };
+        let size = decrypted.size();
+        Ok(Some(Self::mount_decrypted(decrypted, size)?))
+    }
+
+    /// Mount a decrypted volume: a callback mount over the decrypted bytes,
+    /// with no write or flush callback at all, so there is no path by which
+    /// a write could reach the encrypted image.
+    fn mount_decrypted(src: Arc<dyn BlockSource>, size: u64) -> Result<Self> {
+        let ctx = Box::new(SliceCtx {
+            src,
+            base: 0,
+            len: size,
+        });
+        let raw = Box::into_raw(ctx);
+
+        let cfg = fs_ext4_blockdev_cfg_t {
+            read: Some(slice_read_cb),
+            context: raw as *mut c_void,
+            size_bytes: size,
+            // 0 = let the driver discover from the superblock.
+            block_size: 0,
+            write: None,
+            flush: None,
+        };
+        let fs = unsafe { fs_ext4_mount_with_callbacks(&cfg) };
+        if fs.is_null() {
+            unsafe { drop(Box::from_raw(raw)) };
+            bail!("mount LUKS2 volume failed: {}", crate::cmd::last_err());
+        }
+        Ok(Self {
+            fs,
+            cb_ctx: Some(raw),
+            writable: false,
+        })
+    }
+
     /// Same dispatch as [`open`] but routes to RW variants. Currently
     /// only `--part N` is wired for RW (the WinFsp mount path). A direct
     /// (whole-image) RW open could be added later but isn't needed
     /// for the WinFsp use case where partition mounts dominate.
+    ///
+    /// `explicit_rw` is true when the user passed `--rw` — as opposed to
+    /// the default, which is read-write. A LUKS2 volume is always
+    /// read-only: an explicit `--rw` on one is refused outright, while a
+    /// default mount downgrades to read-only with one notice line.
     ///
     /// Gated on `windows + feature = "mount"` because the only caller is
     /// the `Cmd::Mount` arm in `main.rs`, which has the same gate.
     /// Without this, `cargo check --no-default-features` flags the RW
     /// openers as dead code.
     #[cfg(all(windows, feature = "mount"))]
-    pub fn open_rw(mt: &MountArgs) -> Result<Self> {
+    pub fn open_rw(mt: &MountArgs, explicit_rw: bool) -> Result<Self> {
+        if let Some(m) = Self::open_luks_rw(mt, explicit_rw)? {
+            return Ok(m);
+        }
         match mt.part {
             None | Some(0) => Self::open_direct_rw(&mt.image),
             Some(n) => Self::open_partition_rw(&mt.image, n),
@@ -81,10 +206,67 @@ impl Mount {
 
     // On non-Windows (macOS dev/test builds), RW operations are not
     // supported by the underlying C library. Fall back to read-only so
-    // the binary compiles for host-side smoke tests.
+    // the binary compiles for host-side smoke tests. The LUKS2 rule still
+    // applies first: `--rw` on an encrypted volume is refused rather than
+    // silently treated as a read-only request.
     #[cfg(not(all(windows, feature = "mount")))]
-    pub fn open_rw(mt: &MountArgs) -> Result<Self> {
+    pub fn open_rw(mt: &MountArgs, explicit_rw: bool) -> Result<Self> {
+        if explicit_rw {
+            let Region { src, base, len, .. } = region(&mt.image, mt.part)?;
+            if let Some(probe) = luks_io::luks_kind(src, base, len)? {
+                Self::refuse_luks_rw(&probe, mt)?;
+            }
+        }
         Self::open(mt)
+    }
+
+    /// The refusal for a LUKS volume that was asked for read-write.
+    #[cfg(not(all(windows, feature = "mount")))]
+    fn refuse_luks_rw(probe: &disk_partitions::luks::LuksProbe, mt: &MountArgs) -> Result<()> {
+        use disk_partitions::luks::LuksProbe;
+        match probe {
+            LuksProbe::Luks1 { uuid } => bail!(
+                "LUKS1 volume {uuid} is not supported: only LUKS2 volumes are \
+                 unlocked, and always read-only"
+            ),
+            LuksProbe::Luks2(_) => bail!(
+                "{:?} is a LUKS2 volume, and LUKS2 volumes are read-only: \
+                 drop --rw to mount it read-only",
+                mt.image
+            ),
+        }
+    }
+
+    /// Detect LUKS on the selected region for the RW path. A LUKS2 volume
+    /// is mounted read-only here — or refused when `--rw` was explicit.
+    /// `None` means "not LUKS", and the caller opens it read-write as
+    /// before.
+    #[cfg(all(windows, feature = "mount"))]
+    fn open_luks_rw(mt: &MountArgs, explicit_rw: bool) -> Result<Option<Self>> {
+        use disk_partitions::luks::LuksProbe;
+        let Region { src, base, len, .. } = region(&mt.image, mt.part)?;
+        let Some(probe) = luks_io::luks_kind(Arc::clone(&src), base, len)? else {
+            return Ok(None);
+        };
+        match probe {
+            LuksProbe::Luks1 { uuid } => bail!(
+                "LUKS1 volume {uuid} is not supported: only LUKS2 volumes are \
+                 unlocked, and always read-only"
+            ),
+            LuksProbe::Luks2(_) => {
+                if explicit_rw {
+                    bail!(
+                        "{:?} is a LUKS2 volume, and LUKS2 volumes are \
+                         read-only: drop --rw to mount it read-only",
+                        mt.image
+                    );
+                }
+                let decrypted = luks_io::unlock_region(src, base, len, mt)?;
+                eprintln!("note: LUKS2 volume mounted read-only");
+                let size = decrypted.size();
+                Ok(Some(Self::mount_decrypted(decrypted, size)?))
+            }
+        }
     }
 
     /// RW analogue of [`open_direct`] — uses `fs_ext4_mount_rw` against the
@@ -141,27 +323,13 @@ impl Mount {
     }
 
     pub fn open_partition(image: &Path, n: usize) -> Result<Self> {
-        let src: Arc<dyn BlockSource> = Arc::new(FileSource::open(image)?);
-        let parts = partition::list_from_source(src.as_ref())
-            .with_context(|| format!("listing partitions in {image:?}"))?;
-        if parts.is_empty() {
-            bail!("no partitions found in {image:?}");
-        }
-        if n == 0 || n > parts.len() {
-            bail!("--part {n} out of range (1..={})", parts.len());
-        }
-        let p = &parts[n - 1];
-        let base = p.start_lba * 512;
-        let len = p.num_sectors * 512;
-        let end = base
-            .checked_add(len)
-            .ok_or_else(|| anyhow!("partition geometry overflows u64"))?;
-        if end > src.size() {
-            bail!(
-                "partition {n} extends past device end: {end} > {} bytes",
-                src.size()
-            );
-        }
+        let Region {
+            src,
+            base,
+            len,
+            kind,
+            ..
+        } = region(image, Some(n))?;
 
         let ctx = Box::new(SliceCtx { src, base, len });
         let raw = Box::into_raw(ctx);
@@ -179,8 +347,7 @@ impl Mount {
         if fs.is_null() {
             unsafe { drop(Box::from_raw(raw)) };
             bail!(
-                "mount partition {n} ({}) failed: {}",
-                p.kind,
+                "mount partition {n} ({kind}) failed: {}",
                 crate::cmd::last_err()
             );
         }
@@ -218,6 +385,7 @@ impl Mount {
                 src.size()
             );
         }
+        let kind = p.kind.clone();
 
         let ctx = Box::new(SliceCtx { src, base, len });
         let raw = Box::into_raw(ctx);
@@ -234,8 +402,7 @@ impl Mount {
         if fs.is_null() {
             unsafe { drop(Box::from_raw(raw)) };
             bail!(
-                "mount_rw partition {n} ({}) failed: {}",
-                p.kind,
+                "mount_rw partition {n} ({kind}) failed: {}",
                 crate::cmd::last_err()
             );
         }

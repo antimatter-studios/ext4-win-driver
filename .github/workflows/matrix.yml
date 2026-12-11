@@ -61,6 +61,13 @@ jobs:
           [ -n "$types" ] || { echo "::error::test-matrix.json names no volume_params.image_type"; exit 1; }
           mkdir -p tmp/logs
           for t in $types; do
+            # `luks2` is not an ext4 image: the builder refuses the type by
+            # name. The fixture in fixtures/luks2/ is made by cryptsetup and
+            # committed, and the stage-luks2-image op copies it into each
+            # run, so there is nothing for this job to build.
+            case "$t" in
+              luks2) echo "image type '$t': committed fixture, not built here"; continue ;;
+            esac
             sudo sh ../rust-fs-ext4-image-builder/test-disks/_vm-builder.sh "$PWD/ext4-images/$t" "$t" >> tmp/logs/matrix-images.log 2>&1 \
               || { echo "building '$t' failed; see tmp/logs/matrix-images.log"; cat tmp/logs/matrix-images.log; exit 1; }
           done
@@ -130,6 +137,14 @@ jobs:
           $machinePath = [Environment]::GetEnvironmentVariable('Path', 'Machine')
           [Environment]::SetEnvironmentVariable('Path', "$machinePath;$winfspBin", 'Machine')
           Restart-Service sshd
+
+      # BUILD BEFORE THE TIER. The cache is keyed on every Cargo.lock, so a
+      # dependency change arrives cold, and this tier is measured warm; the
+      # cold compile printed 368 lines / 18,161 bytes against 305 / 16,200.
+      - name: build the driver before the tier
+        if: inputs.installer == ''
+        shell: bash
+        run: cargo build --release --locked --features mount --target x86_64-pc-windows-gnullvm
 
       - name: build the driver (mount) where the ops look for it
         if: inputs.installer == ''

@@ -43,6 +43,11 @@ vars:
   FS_CORE_REF: v0.3.12
   FS_EXT4_URL: https://github.com/antimatter-studios/rust-fs-ext4.git
   FS_EXT4_REF: v0.8.0
+  # LUKS2 support: the container layer that recognises a LUKS2 header and
+  # serves the decrypted bytes read-only. Pinned to the commit the merge
+  # queue landed on main (rust-disk-partitions#210), not to a branch.
+  DISK_PARTITIONS_URL: https://github.com/antimatter-studios/rust-disk-partitions.git
+  DISK_PARTITIONS_REF: e7b1ba2fe4b5a3e2e0f671591861d3713cf3fc29
   # The matrix's ext4 images are made by rust-fs-ext4's _vm-builder.sh,
   # which that repository removed at v0.6.0 (#257): v0.5.1 is the last
   # release that ships it. Pinned apart from the driver so a driver bump
@@ -99,6 +104,7 @@ tasks:
         printf '%s\t%s\t%s\n' \
           rust-fs-core       '{{.FS_CORE_URL}}' '{{.FS_CORE_REF}}' \
           rust-fs-ext4       '{{.FS_EXT4_URL}}' '{{.FS_EXT4_REF}}' \
+          rust-disk-partitions '{{.DISK_PARTITIONS_URL}}' '{{.DISK_PARTITIONS_REF}}' \
           rust-fs-ext4-image-builder '{{.FS_EXT4_URL}}' '{{.EXT4_IMAGE_BUILDER_REF}}' \
           winfsp-fs-skeleton '{{.SKELETON_URL}}' '{{.SKELETON_REF}}' \
           fs-windows-test-harness '{{.HARNESS_URL}}' '{{.HARNESS_REF}}' \
@@ -106,7 +112,9 @@ tasks:
         | while IFS="$(printf '\t')" read -r name url ref; do
             dir="../$name"
 
-            if [ ! -d "$dir/.git" ]; then
+            # -e, not -d: a sibling that is a `git worktree` has .git as
+            # a file, and is still a checkout to fetch and move.
+            if [ ! -e "$dir/.git" ]; then
               echo "siblings: cloning $name at $ref"
               # init + fetch-by-ref, not clone. One of these refs is a
               # bare commit, and `git clone --branch` takes a ref NAME
@@ -150,12 +158,13 @@ tasks:
         printf '%s\t%s\n' \
           rust-fs-core       '{{.FS_CORE_REF}}' \
           rust-fs-ext4      '{{.FS_EXT4_REF}}' \
+          rust-disk-partitions '{{.DISK_PARTITIONS_REF}}' \
           rust-fs-ext4-image-builder '{{.EXT4_IMAGE_BUILDER_REF}}' \
           winfsp-fs-skeleton '{{.SKELETON_REF}}' \
           fs-windows-test-harness '{{.HARNESS_REF}}' \
         | while IFS="$(printf '\t')" read -r name ref; do
             dir="../$name"
-            if [ ! -d "$dir/.git" ]; then
+            if [ ! -e "$dir/.git" ]; then
               echo "siblings: $name is not checked out (want $ref)" >&2
               rc=1
               continue

@@ -763,7 +763,7 @@ pub fn getxattr(mt: &MountArgs, path: &str, name: &str) -> Result<()> {
 // ---------------------------------------------------------------------------
 
 pub fn setxattr(mt: &MountArgs, path: &str, name: &str, value: &[u8]) -> Result<()> {
-    let m = Mount::open_rw(mt)?;
+    let m = Mount::open_rw(mt, true)?;
     let cp = CString::new(path).context("path contains NUL byte")?;
     let cn = CString::new(name).context("name contains NUL byte")?;
     let rc = unsafe {
@@ -782,7 +782,7 @@ pub fn setxattr(mt: &MountArgs, path: &str, name: &str, value: &[u8]) -> Result<
 }
 
 pub fn removexattr(mt: &MountArgs, path: &str, name: &str) -> Result<()> {
-    let m = Mount::open_rw(mt)?;
+    let m = Mount::open_rw(mt, true)?;
     let cp = CString::new(path).context("path contains NUL byte")?;
     let cn = CString::new(name).context("name contains NUL byte")?;
     let rc = unsafe { fs_ext4_removexattr(m.fs, cp.as_ptr(), cn.as_ptr()) };
@@ -797,7 +797,7 @@ pub fn removexattr(mt: &MountArgs, path: &str, name: &str) -> Result<()> {
 // ---------------------------------------------------------------------------
 
 pub fn symlink(mt: &MountArgs, target: &str, linkpath: &str) -> Result<()> {
-    let m = Mount::open_rw(mt)?;
+    let m = Mount::open_rw(mt, true)?;
     let ct = CString::new(target).context("target contains NUL byte")?;
     let cl = CString::new(linkpath).context("linkpath contains NUL byte")?;
     // fs_ext4_symlink returns the new inode number (>0) on success, 0 on failure.
@@ -809,7 +809,7 @@ pub fn symlink(mt: &MountArgs, target: &str, linkpath: &str) -> Result<()> {
 }
 
 pub fn link(mt: &MountArgs, src: &str, dst: &str) -> Result<()> {
-    let m = Mount::open_rw(mt)?;
+    let m = Mount::open_rw(mt, true)?;
     let cs = CString::new(src).context("src contains NUL byte")?;
     let cd = CString::new(dst).context("dst contains NUL byte")?;
     let rc = unsafe { fs_ext4_link(m.fs, cs.as_ptr(), cd.as_ptr()) };
@@ -825,7 +825,7 @@ pub fn link(mt: &MountArgs, src: &str, dst: &str) -> Result<()> {
 
 pub fn write_file(mt: &MountArgs, path: &str) -> Result<()> {
     use std::io::Read;
-    let m = Mount::open_rw(mt)?;
+    let m = Mount::open_rw(mt, true)?;
     let cp = CString::new(path).context("path contains NUL byte")?;
     let mut data = Vec::new();
     std::io::stdin()
@@ -867,7 +867,7 @@ pub fn write_file(mt: &MountArgs, path: &str) -> Result<()> {
 }
 
 pub fn touch(mt: &MountArgs, path: &str) -> Result<()> {
-    let m = Mount::open_rw(mt)?;
+    let m = Mount::open_rw(mt, true)?;
     let cp = CString::new(path).context("path contains NUL byte")?;
     let mut attr: fs_ext4_attr_t = unsafe { std::mem::zeroed() };
     let exists = unsafe { fs_ext4_stat(m.fs, cp.as_ptr(), &mut attr) } == 0;
@@ -881,7 +881,7 @@ pub fn touch(mt: &MountArgs, path: &str) -> Result<()> {
 }
 
 pub fn chmod(mt: &MountArgs, path: &str, mode: u32) -> Result<()> {
-    let m = Mount::open_rw(mt)?;
+    let m = Mount::open_rw(mt, true)?;
     let cp = CString::new(path).context("path contains NUL byte")?;
     let rc = unsafe { fs_ext4_chmod(m.fs, cp.as_ptr(), mode as u16) };
     if rc != 0 {
@@ -891,7 +891,7 @@ pub fn chmod(mt: &MountArgs, path: &str, mode: u32) -> Result<()> {
 }
 
 pub fn chown(mt: &MountArgs, path: &str, uid: u32, gid: u32) -> Result<()> {
-    let m = Mount::open_rw(mt)?;
+    let m = Mount::open_rw(mt, true)?;
     let cp = CString::new(path).context("path contains NUL byte")?;
     let rc = unsafe { fs_ext4_chown(m.fs, cp.as_ptr(), uid, gid) };
     if rc != 0 {
@@ -901,7 +901,7 @@ pub fn chown(mt: &MountArgs, path: &str, uid: u32, gid: u32) -> Result<()> {
 }
 
 pub fn setflags(mt: &MountArgs, path: &str, flags: u32) -> Result<()> {
-    let m = Mount::open_rw(mt)?;
+    let m = Mount::open_rw(mt, true)?;
     let cp = CString::new(path).context("path contains NUL byte")?;
     let rc = unsafe { fs_ext4_set_flags(m.fs, cp.as_ptr(), flags) };
     if rc != 0 {
@@ -911,7 +911,7 @@ pub fn setflags(mt: &MountArgs, path: &str, flags: u32) -> Result<()> {
 }
 
 pub fn mknod(mt: &MountArgs, path: &str, mode: u16, major: u32, minor: u32) -> Result<()> {
-    let m = Mount::open_rw(mt)?;
+    let m = Mount::open_rw(mt, true)?;
     let cp = CString::new(path).context("path contains NUL byte")?;
     let rc = unsafe { fs_ext4_mknod(m.fs, cp.as_ptr(), mode, major, minor) };
     if rc != 0 {
@@ -924,7 +924,7 @@ pub fn mknod(mt: &MountArgs, path: &str, mode: u16, major: u32, minor: u32) -> R
 }
 
 pub fn mkdir(mt: &MountArgs, path: &str) -> Result<()> {
-    let m = Mount::open_rw(mt)?;
+    let m = Mount::open_rw(mt, true)?;
     let cp = CString::new(path).context("path contains NUL byte")?;
     let rc = unsafe { fs_ext4_mkdir(m.fs, cp.as_ptr(), 0o755) };
     if rc != 0 {
@@ -934,7 +934,7 @@ pub fn mkdir(mt: &MountArgs, path: &str) -> Result<()> {
 }
 
 pub fn rmdir(mt: &MountArgs, path: &str) -> Result<()> {
-    let m = Mount::open_rw(mt)?;
+    let m = Mount::open_rw(mt, true)?;
     let cp = CString::new(path).context("path contains NUL byte")?;
     let rc = unsafe { fs_ext4_rmdir(m.fs, cp.as_ptr()) };
     if rc != 0 {
@@ -944,7 +944,7 @@ pub fn rmdir(mt: &MountArgs, path: &str) -> Result<()> {
 }
 
 pub fn unlink(mt: &MountArgs, path: &str) -> Result<()> {
-    let m = Mount::open_rw(mt)?;
+    let m = Mount::open_rw(mt, true)?;
     let cp = CString::new(path).context("path contains NUL byte")?;
     let rc = unsafe { fs_ext4_unlink(m.fs, cp.as_ptr()) };
     if rc != 0 {
@@ -954,7 +954,7 @@ pub fn unlink(mt: &MountArgs, path: &str) -> Result<()> {
 }
 
 pub fn truncate(mt: &MountArgs, path: &str, size: u64) -> Result<()> {
-    let m = Mount::open_rw(mt)?;
+    let m = Mount::open_rw(mt, true)?;
     let cp = CString::new(path).context("path contains NUL byte")?;
     let rc = unsafe { fs_ext4_truncate(m.fs, cp.as_ptr(), size) };
     if rc != 0 {
@@ -964,7 +964,7 @@ pub fn truncate(mt: &MountArgs, path: &str, size: u64) -> Result<()> {
 }
 
 pub fn rename(mt: &MountArgs, src: &str, dst: &str) -> Result<()> {
-    let m = Mount::open_rw(mt)?;
+    let m = Mount::open_rw(mt, true)?;
     let cs = CString::new(src).context("src contains NUL byte")?;
     let cd = CString::new(dst).context("dst contains NUL byte")?;
     let rc = unsafe { fs_ext4_rename2(m.fs, cs.as_ptr(), cd.as_ptr(), 0) };
@@ -979,7 +979,7 @@ pub fn rename(mt: &MountArgs, src: &str, dst: &str) -> Result<()> {
 // ---------------------------------------------------------------------------
 
 pub fn fallocate(mt: &MountArgs, path: &str, offset: u64, len: u64, flags: i32) -> Result<()> {
-    let m = Mount::open_rw(mt)?;
+    let m = Mount::open_rw(mt, true)?;
     let cp = CString::new(path).context("path contains NUL byte")?;
     let rc = unsafe { fs_ext4_fallocate(m.fs, cp.as_ptr(), offset, len, flags) };
     if rc != 0 {
