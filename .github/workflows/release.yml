@@ -41,6 +41,15 @@ jobs:
             rust_target: aarch64-pc-windows-gnullvm
             llvm_mingw_archive: llvm-mingw-20260421-ucrt-aarch64.zip
     runs-on: ${{ matrix.runner }}
+    # The installers are attested (attest-build-provenance) so anyone can run
+    # `gh attestation verify` on the file the release serves. `id-token` signs
+    # the provenance, `attestations` writes it, and `contents` is read-only:
+    # this job builds and uploads workflow artefacts, and the attach job below
+    # is the one that writes the release.
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
     env:
       LLVM_MINGW_VER: 20260421
       # Pin -- bumping requires verifying winfsp-rs still builds cleanly
@@ -229,6 +238,19 @@ jobs:
             dist/ext4-win-driver-*-${{ matrix.arch }}.msi
           if-no-files-found: error
 
+      # THE ONE SUBJECT OF THE ATTESTATION IS THE FILE THE RELEASE SERVES.
+      # `gh attestation verify ext4-win-driver-<version>-<arch>.msi --repo
+      # antimatter-studios/ext4-win-driver` then answers whether that exact
+      # file was built by this workflow, from this commit, without anyone
+      # having to trust the release page. The glob names the two installers of
+      # this matrix leg, so the Setup.exe and the MSI are both attested.
+      - name: attest the installers
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            dist/ext4-win-driver-*-${{ matrix.arch }}-Setup.exe
+            dist/ext4-win-driver-*-${{ matrix.arch }}.msi
+
       # Catches the winget License-Blocks-Install / Validation-Unattended-Failed
       # categories before they become a PR rejection. Runs on every build (tag
       # push or manual dispatch) so a broken bundle never reaches a release.
@@ -321,6 +343,30 @@ jobs:
     env:
       WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
     steps:
+      # THE FORK OUTLIVES THE TOKEN. wingetcreate submits from the token
+      # user's `winget-pkgs` fork, and refuses once that fork has fallen
+      # behind `microsoft/winget-pkgs` — the v0.3.0 run failed with
+      # "The forked repository could not be synced with the upstream
+      # commits". Syncing it here first is what makes the next tag submit
+      # itself without anyone opening GitHub to press "Sync fork".
+      - name: sync the winget-pkgs fork
+        if: env.WINGET_TOKEN != ''
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.WINGET_TOKEN }}
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $me = gh api user --jq .login
+          if (-not $me) {
+            Write-Host "::warning::the WINGET_TOKEN could not name its user; wingetcreate will report the fork itself"
+            exit 0
+          }
+          Write-Host "syncing $me/winget-pkgs with microsoft/winget-pkgs (master)"
+          gh repo sync "$me/winget-pkgs" --source microsoft/winget-pkgs --branch master
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "::warning::$me/winget-pkgs could not be synced; wingetcreate will try the same sync and report it"
+          }
+
       - name: submit, or say why not
         shell: pwsh
         run: |
