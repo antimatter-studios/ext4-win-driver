@@ -45,12 +45,18 @@ if "image" not in m:
 rows = [("luks2-basic.img", m["image"]["size"], m["image"]["sha256"])]
 for name, e in m["passphrase_files"].items():
     rows.append((name, e["size"], e["sha256"]))
+# BINARY stdout, not print(): on Windows Python translates every `\n`
+# to `\r\n`, so the sha the loop reads ends in a CR and does not equal
+# the sha sha256sum printed — with both visibly identical in the error.
 for name, size, sha in rows:
-    print(name, size, sha)
+    sys.stdout.buffer.write(f"{name} {size} {sha}\n".encode())
 PY
 )" || fail "cannot read the fixture manifest"
 
 while read -r name size sha; do
+    # Defensive: a CRLF manifest line leaves a CR on the last field.
+    size="${size%$'\r'}"
+    sha="${sha%$'\r'}"
     f="$fixture_dir/$name"
     [ -f "$f" ] || fail "$f is missing"
     got_size="$(wc -c < "$f" | tr -d ' ')"
