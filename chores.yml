@@ -44,10 +44,10 @@ vars:
   FS_EXT4_URL: https://github.com/antimatter-studios/rust-fs-ext4.git
   FS_EXT4_REF: v0.8.0
   # LUKS2 support: the container layer that recognises a LUKS2 header and
-  # serves the decrypted bytes read-only. Pinned to a commit for now
-  # (feat/luks2-readonly), to be replaced with its release tag.
+  # serves the decrypted bytes read-only. Pinned to the commit the merge
+  # queue landed on main (rust-disk-partitions#210), not to a branch.
   DISK_PARTITIONS_URL: https://github.com/antimatter-studios/rust-disk-partitions.git
-  DISK_PARTITIONS_REF: f6a89259de4389555a5dead6bfa5bea70e06cce2
+  DISK_PARTITIONS_REF: e7b1ba2fe4b5a3e2e0f671591861d3713cf3fc29
   # The matrix's ext4 images are made by rust-fs-ext4's _vm-builder.sh,
   # which that repository removed at v0.6.0 (#257): v0.5.1 is the last
   # release that ships it. Pinned apart from the driver so a driver bump
