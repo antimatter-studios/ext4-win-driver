@@ -1,0 +1,262 @@
+name: build-installers
+
+# ONE COPY OF THE INSTALLER BUILD. release.yml calls it on a tag; dev-build.yml
+# calls it on every push to main with the -dev artifact prefix, so a development
+# installer comes from the same steps and the same toolchain as a release, and a
+# main artifact cannot drift from what a tag ships.
+on:
+  workflow_call:
+    inputs:
+      artifact-prefix:
+        description: The workflow-artifact name prefix, joined with the architecture
+        type: string
+        default: ext4-win-driver
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: build (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-latest
+            rust_target: x86_64-pc-windows-gnullvm
+            llvm_mingw_archive: llvm-mingw-20260421-ucrt-x86_64.zip
+          - arch: arm64
+            runner: windows-11-arm
+            rust_target: aarch64-pc-windows-gnullvm
+            llvm_mingw_archive: llvm-mingw-20260421-ucrt-aarch64.zip
+    runs-on: ${{ matrix.runner }}
+    # The installers are attested (attest-build-provenance) so anyone can run
+    # `gh attestation verify` on the file the release serves. `id-token` signs
+    # the provenance, `attestations` writes it, and `contents` is read-only:
+    # this job builds and uploads workflow artefacts, and the attach job below
+    # is the one that writes the release.
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    env:
+      LLVM_MINGW_VER: 20260421
+      # Pin -- bumping requires verifying winfsp-rs still builds cleanly
+      # against the toolchain. The same archives are what
+      # MartinStorsjo.LLVM-MinGW.UCRT installs via winget; we fetch
+      # them directly to avoid winget's interactive prompts.
+
+    steps:
+      - uses: actions/checkout@v4
+        # No submodules; there are none left.
+
+      - name: check out sibling repos
+        # THIS STEP WAS MISSING. When the family repos moved from
+        # submodules to siblings, only ci.yml gained a checkout for
+        # them -- this workflow kept `submodules: recursive`, which by
+        # then pulled in nothing, so a release build would have found
+        # no siblings at all and failed at manifest parse. It only went
+        # unnoticed because release.yml runs on tag push, and no tag was
+        # pushed in between.
+        #
+        # Cloned directly rather than through `chore siblings`: chore
+        # publishes darwin and linux builds only, and `uname -s` under
+        # Git Bash reports MINGW64_NT-*. Kept identical to ci.yml -- if
+        # the two drift, CI stops predicting the release.
+        shell: bash
+        run: |
+          set -euo pipefail
+          pin() { sed -n "s/^  $1: *//p" chores.yml | tr -d '\r'; }
+          printf '%s\t%s\t%s\n' \
+            rust-fs-core       "$(pin FS_CORE_URL)" "$(pin FS_CORE_REF)" \
+            rust-fs-ext4       "$(pin FS_EXT4_URL)" "$(pin FS_EXT4_REF)" \
+            rust-disk-partitions "$(pin DISK_PARTITIONS_URL)" "$(pin DISK_PARTITIONS_REF)" \
+            winfsp-fs-skeleton "$(pin SKELETON_URL)" "$(pin SKELETON_REF)" \
+            fs-windows-test-harness "$(pin HARNESS_URL)" "$(pin HARNESS_REF)" \
+            winfsp-rs          "$(pin WINFSP_RS_URL)" "$(pin WINFSP_RS_REF)" \
+          | while IFS="$(printf '\t')" read -r name url ref; do
+              echo "cloning $name at $ref"
+              # init + fetch-by-ref, not clone. winfsp-rs is pinned to a
+              # bare commit that no published branch contains, so a
+              # plain clone does not have it and `--branch` cannot name
+              # it. Asking the server for the SHA directly does work.
+              git init --quiet "../$name"
+              git -C "../$name" remote add origin "$url"
+              git -C "../$name" fetch --quiet --depth 1 origin "$ref"
+              git -C "../$name" checkout --quiet FETCH_HEAD
+            done
+
+      # A tag the CHANGELOG does not describe stops here, before anything is
+      # built: the release's notes are that section (rust-fs-core#209).
+      - name: the CHANGELOG describes this version
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: antimatter-studios/agent-skills/.github/actions/changelog-notes@ed0b96812c5908478dcd84543debf4d5f8bf87e3
+        with:
+          tag: ${{ github.ref_name }}
+
+      - name: install Rust + gnullvm target
+        shell: pwsh
+        run: |
+          rustup install stable
+          rustup default stable
+          rustup target add ${{ matrix.rust_target }}
+          rustc --version
+
+      - name: install LLVM-MinGW (gnullvm toolchain, ${{ matrix.arch }})
+        shell: pwsh
+        run: |
+          # LLVM-MinGW provides the gnullvm runtime + sysroot. Its
+          # standalone GitHub-release zip does NOT ship libclang.dll
+          # (only clang.exe and friends), so libclang for bindgen is
+          # installed via a separate step below.
+          $url = "https://github.com/mstorsjo/llvm-mingw/releases/download/${{ env.LLVM_MINGW_VER }}/${{ matrix.llvm_mingw_archive }}"
+          $zip = "$env:RUNNER_TEMP\llvm-mingw.zip"
+          Invoke-WebRequest -Uri $url -OutFile $zip
+          Expand-Archive -Path $zip -DestinationPath "$env:RUNNER_TEMP\llvm-mingw" -Force
+          $extracted = Get-ChildItem "$env:RUNNER_TEMP\llvm-mingw" -Directory | Select-Object -First 1
+          $bin = Join-Path $extracted.FullName 'bin'
+          "Adding $bin to PATH"
+          Add-Content -Path $env:GITHUB_PATH -Value $bin
+
+      - name: install LLVM (libclang for bindgen)
+        uses: KyleMayes/install-llvm-action@v2
+        with:
+          # Pin to LLVM 18 -- the last release with stable Windows
+          # ARM64 binaries on the action's manifest, and old enough to
+          # parse LLVM-MinGW's clang-22 sysroot headers without the
+          # AVX-512 self-compile errors a same-version libclang trips
+          # on. Action sets LIBCLANG_PATH for us.
+          version: '18.1'
+          directory: ${{ runner.temp }}/llvm
+
+      - name: install WinFsp (build-time headers + libs)
+        shell: pwsh
+        run: |
+          # Retries a feed error and fails unless the headers are there (#49).
+          ./scripts/install-winfsp.ps1
+          # WinFsp installs to "C:\Program Files (x86)\WinFsp\" on x64
+          # hosts and to "C:\Program Files\WinFsp\" on arm64; winfsp-rs
+          # auto-discovers via the registry.
+
+      - name: install WiX 7
+        shell: pwsh
+        run: |
+          dotnet tool install --global wix
+          wix eula accept wix7
+          wix --version
+
+      - name: patch fsctl.h for x86 MSVC-compat _ReadWriteBarrier collision
+        if: matrix.arch == 'x64'
+        shell: pwsh
+        run: |
+          # Background: clang's MSVC compatibility (auto-enabled by the
+          # winfsp-sys bindgen invocation's `--target=...-pc-windows-msvc`)
+          # predefines _ReadWriteBarrier as a 0-arg function-like macro
+          # via the included intrin.h. WinFsp's fsctl.h then
+          # forward-declares
+          #     void _ReadWriteBarrier(void);
+          # which the preprocessor mangles into `void ;` -- "variable
+          # has incomplete type 'void'", with a paired "too many
+          # arguments to function-like macro invocation" error.
+          # `-U_ReadWriteBarrier` doesn't help because intrin.h is
+          # included after our -U processes.
+          #
+          # Wrap each forward-decl in a #pragma push_macro / #undef /
+          # #pragma pop_macro so the macro is hidden at exactly the
+          # point we need to declare the function.
+          # arm64 hits a different code branch (__dmb intrinsic) so
+          # this patch is x86-only.
+          #
+          # The header lives in the winfsp-rs SIBLING checkout. This read
+          # `vendor/winfsp-rs/...` until winfsp-rs stopped being a
+          # submodule, which would have failed the next x64 release at
+          # Get-Content. ci.yml already used the sibling path.
+          $f = '../winfsp-rs/winfsp-sys/winfsp/inc/winfsp/fsctl.h'
+          $content = Get-Content $f -Raw
+          $needle = '    void _ReadWriteBarrier(void);'
+          $replacement = "#pragma push_macro(`"_ReadWriteBarrier`")`n#undef _ReadWriteBarrier`n    void _ReadWriteBarrier(void);`n#pragma pop_macro(`"_ReadWriteBarrier`")"
+          $content = $content -replace [regex]::Escape($needle), $replacement
+          Set-Content -Path $f -Value $content -NoNewline
+          "Patched $f"
+          Select-String -Path $f -Pattern '_ReadWriteBarrier' | Select-Object LineNumber, Line | Format-Table -AutoSize
+
+      - name: cargo build --release --features mount,service
+        shell: pwsh
+        env:
+          # Defang AVX-512 intrinsic header compilation -- cross-version
+          # libclang/sysroot self-compiles can fail there. WinFsp's ABI
+          # doesn't reference any AVX-512 types so neutering the macros
+          # is safe.
+          BINDGEN_EXTRA_CLANG_ARGS: -D__AVX512F__=0 -D__AVX512BW__=0 -D__AVX512CD__=0 -D__AVX512DQ__=0 -D__AVX512VL__=0 -D__AVX512VBMI__=0 -D__AVX512VBMI2__=0
+        run: |
+          cargo build --release --features mount,service --target ${{ matrix.rust_target }}
+          $exe = "target\${{ matrix.rust_target }}\release\ext4.exe"
+          if (-not (Test-Path $exe)) { throw "Build did not produce $exe" }
+          "Built $exe ($((Get-Item $exe).Length) bytes)"
+
+      - name: add WiX extensions + run installer/build.ps1
+        shell: pwsh
+        run: |
+          # Add the two extensions our .wxs files need. Doing this in
+          # the same step as build.ps1 because the global cache from a
+          # separate earlier step doesn't always persist to here on
+          # the windows-11-arm runner (WIX0144 "extension could not be
+          # found").
+          #
+          # `2>&1` so add failures show up in the job log; otherwise
+          # they vanish silently and we only see the WIX0144 from the
+          # eventual build call.
+          $ErrorActionPreference = 'Stop'
+          Write-Host "Adding WixToolset.Util.wixext..."
+          wix extension add -g WixToolset.Util.wixext 2>&1
+          if ($LASTEXITCODE -ne 0) { throw "wix extension add Util failed: $LASTEXITCODE" }
+          Write-Host "Adding WixToolset.BootstrapperApplications.wixext..."
+          wix extension add -g WixToolset.BootstrapperApplications.wixext 2>&1
+          if ($LASTEXITCODE -ne 0) { throw "wix extension add BootstrapperApplications failed: $LASTEXITCODE" }
+          Write-Host "Listing registered extensions:"
+          wix extension list 2>&1
+          $exe = "target\${{ matrix.rust_target }}\release\ext4.exe"
+          installer\build.ps1 -ExePath $exe -Arch ${{ matrix.arch }}
+
+      - name: upload Setup.exe + MSI as workflow artefacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.artifact-prefix }}-${{ matrix.arch }}
+          path: |
+            dist/ext4-win-driver-*-${{ matrix.arch }}-Setup.exe
+            dist/ext4-win-driver-*-${{ matrix.arch }}.msi
+          if-no-files-found: error
+
+      # THE ONE SUBJECT OF THE ATTESTATION IS THE FILE THE RELEASE SERVES.
+      # `gh attestation verify ext4-win-driver-<version>-<arch>.msi --repo
+      # antimatter-studios/ext4-win-driver` then answers whether that exact
+      # file was built by this workflow, from this commit, without anyone
+      # having to trust the release page. The glob names the two installers of
+      # this matrix leg, so the Setup.exe and the MSI are both attested.
+      - name: attest the installers
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            dist/ext4-win-driver-*-${{ matrix.arch }}-Setup.exe
+            dist/ext4-win-driver-*-${{ matrix.arch }}.msi
+
+      # Catches the winget License-Blocks-Install / Validation-Unattended-Failed
+      # categories before they become a PR rejection. Runs on every build (tag
+      # push or manual dispatch) so a broken bundle never reaches a release.
+      # Artefacts above are uploaded first so a failing run can still be
+      # downloaded for offline debugging.
+      - name: verify Setup.exe installs silently
+        shell: pwsh
+        run: |
+          $setup = (Get-ChildItem "dist\ext4-win-driver-*-${{ matrix.arch }}-Setup.exe" | Select-Object -First 1).FullName
+          if (-not $setup) { throw "No Setup.exe found in dist\" }
+          installer\verify-silent.ps1 -SetupPath $setup
+
+      - name: upload verify-silent log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: verify-silent-log-${{ matrix.arch }}
+          path: dist/verify-silent.log
+          if-no-files-found: ignore

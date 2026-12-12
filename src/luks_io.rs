@@ -196,6 +196,7 @@ mod tests {
             image: PathBuf::from("unused.img"),
             part: None,
             luks_passphrase_file: path,
+            experimental: true,
         }
     }
 

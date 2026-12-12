@@ -249,12 +249,12 @@ expect_exit = 0
 
 [ops.win-ls-via-mount-luks]
 host = "vm"
-command = "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File '{vm.harness_root}/scripts/vm/win-ls-via-mount.ps1' -BinaryCmd '{vm.workdir}/target/release/ext4.exe mount {vm.workdir}/{scenario.image} --drive {step.drive}: --luks-passphrase-file {vm.workdir}/{step.passphrase_file}' -ReadyLine 'ext4 mounted at' -Drive '{step.drive}' -Path '{step.path}' -ExpectNames '{step.expect_names_csv?}' -ExpectCount '{step.expect_count?}'"
+command = "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File '{vm.harness_root}/scripts/vm/win-ls-via-mount.ps1' -BinaryCmd '{vm.workdir}/target/release/ext4.exe mount {vm.workdir}/{scenario.image} --drive {step.drive}: --experimental --luks-passphrase-file {vm.workdir}/{step.passphrase_file}' -ReadyLine 'ext4 mounted at' -Drive '{step.drive}' -Path '{step.path}' -ExpectNames '{step.expect_names_csv?}' -ExpectCount '{step.expect_count?}'"
 expect_exit = 0
 
 [ops.win-cat-via-mount-luks]
 host = "vm"
-command = "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File '{vm.harness_root}/scripts/vm/win-cat-via-mount.ps1' -BinaryCmd '{vm.workdir}/target/release/ext4.exe mount {vm.workdir}/{scenario.image} --drive {step.drive}: --luks-passphrase-file {vm.workdir}/{step.passphrase_file}' -ReadyLine 'ext4 mounted at' -Drive '{step.drive}' -Path '{step.path}' -ExpectContent '{step.expect_content?}' -ExpectSize '{step.expect_size?}' -ExpectSha256 '{step.expect_sha256?}'"
+command = "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File '{vm.harness_root}/scripts/vm/win-cat-via-mount.ps1' -BinaryCmd '{vm.workdir}/target/release/ext4.exe mount {vm.workdir}/{scenario.image} --drive {step.drive}: --experimental --luks-passphrase-file {vm.workdir}/{step.passphrase_file}' -ReadyLine 'ext4 mounted at' -Drive '{step.drive}' -Path '{step.path}' -ExpectContent '{step.expect_content?}' -ExpectSize '{step.expect_size?}' -ExpectSha256 '{step.expect_sha256?}'"
 expect_exit = 0
 
 [ops.win-mount-must-fail]
@@ -265,7 +265,7 @@ expect_exit = 0
 # script is consumer code (scripts/win-mount-must-fail.ps1), reaching the VM
 # with the source tree. `{step.rw_flag?}` is `--rw` or `__none__`.
 host = "vm"
-command = "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File '{vm.workdir}/scripts/win-mount-must-fail.ps1' -BinaryCmd '{vm.workdir}/target/release/ext4.exe mount {vm.workdir}/{scenario.image} --drive {step.drive}: {step.rw_flag?} --luks-passphrase-file {vm.workdir}/{step.passphrase_file}' -ReadyLine 'ext4 mounted at' -Drive '{step.drive}' -ExpectOutput '{step.expect_output}'"
+command = "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File '{vm.workdir}/scripts/win-mount-must-fail.ps1' -BinaryCmd '{vm.workdir}/target/release/ext4.exe mount {vm.workdir}/{scenario.image} --drive {step.drive}: {step.rw_flag?} --experimental --luks-passphrase-file {vm.workdir}/{step.passphrase_file}' -ReadyLine 'ext4 mounted at' -Drive '{step.drive}' -ExpectOutput '{step.expect_output}'"
 expect_exit = 0
 
 [ops.win-rename]
