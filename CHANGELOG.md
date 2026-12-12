@@ -10,6 +10,30 @@ pull request; a release gathers them into a section here.
 
 ## [Unreleased]
 
+## [0.3.1] — 2026-12-12
+
+### Added
+
+- **The release installers are attested, and main has a dev build.** The
+  build now attests both installers with `attest-build-provenance`, so
+  `gh attestation verify <installer> --repo antimatter-studios/ext4-win-driver`
+  answers whether the file the release serves was built by this workflow.
+  `dev-build.yml` builds the same installers on every push to main and leaves
+  them as attested `ext4-win-driver-dev-<arch>` workflow artifacts, with no
+  release entry; every tagged release is created as a pre-release, so the
+  release list does not invite a stable update to a testing build.
+
+### Changed
+
+- **LUKS2 support is behind `--experimental`.** Without the flag a LUKS2
+  header is not recognised, no passphrase is read and none of the LUKS2 code
+  runs; `--luks-passphrase-file` without `--experimental` is refused with an
+  error that names it. With the flag the read-only LUKS2 flow is exactly as
+  before: a default mount is read-only with one notice, `--rw` is refused, a
+  wrong passphrase mounts nothing, and LUKS1, other ciphers, integrity,
+  reencryption and detached headers are refused by name. The auto-mount service
+  needs both flags in its launcher command line.
+
 ## [0.3.0] — 2026-12-11
 
 ### Added
@@ -243,7 +267,8 @@ pull request; a release gathers them into a section here.
 - Keep PowerShell scripts ASCII + CRLF for PS 5.1 parseability.
 - WiX 7 schema migration for MSI + Burn bundle.
 
-[Unreleased]: https://github.com/antimatter-studios/ext4-win-driver/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/antimatter-studios/ext4-win-driver/compare/v0.3.1...HEAD
+[0.3.1]: https://github.com/antimatter-studios/ext4-win-driver/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/antimatter-studios/ext4-win-driver/compare/v0.2.4...v0.3.0
 [0.2.4]: https://github.com/antimatter-studios/ext4-win-driver/compare/v0.2.3...v0.2.4
 [0.2.3]: https://github.com/antimatter-studios/ext4-win-driver/compare/v0.2.2...v0.2.3

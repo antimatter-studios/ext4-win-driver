@@ -24,4 +24,4 @@ States:
 
 | Feature | State | Since | Tracking | Checked by |
 |---|---|---|---|---|
-| LUKS2 volumes, unlocked with a passphrase and mounted read-only | Supported | 0.3.0 (#64) | | `tests/luks2_cli.rs` |
+| LUKS2 volumes, unlocked with a passphrase and mounted read-only | Experimental | 0.3.1 (#67) | | `tests/luks2_cli.rs` |
