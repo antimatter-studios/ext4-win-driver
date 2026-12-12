@@ -69,9 +69,17 @@ struct MountArgs {
     part: Option<usize>,
     /// Read the LUKS2 passphrase from this file. The file's bytes are the
     /// passphrase verbatim: no newline is stripped or added. LUKS2 volumes
-    /// are always mounted read-only.
+    /// are always mounted read-only. Part of the experimental feature: pass
+    /// `--experimental` as well.
     #[arg(long)]
     luks_passphrase_file: Option<PathBuf>,
+    /// Enable experimental features. Today that is LUKS2 volumes: without
+    /// it a LUKS2 header is not recognised, no passphrase is read and no
+    /// LUKS2 code runs. With it, `--luks-passphrase-file` and the
+    /// read-only LUKS2 mount are enabled. The auto-mount service needs it
+    /// in its launcher command line before it will unlock one.
+    #[arg(long)]
+    experimental: bool,
 }
 
 #[derive(Subcommand)]

@@ -118,7 +118,22 @@ unsafe impl Send for Mount {}
 unsafe impl Sync for Mount {}
 
 impl Mount {
+    /// The experimental LUKS2 feature is off unless `--experimental` was
+    /// given. The passphrase flag on its own is refused by name rather
+    /// than silently ignored, and no LUKS code runs without the opt-in.
+    fn check_experimental(mt: &MountArgs) -> Result<()> {
+        if mt.luks_passphrase_file.is_some() && !mt.experimental {
+            bail!(
+                "--luks-passphrase-file is part of the experimental LUKS2 \
+                 feature: pass --experimental, and read the README's LUKS2 \
+                 section first"
+            );
+        }
+        Ok(())
+    }
+
     pub fn open(mt: &MountArgs) -> Result<Self> {
+        Self::check_experimental(mt)?;
         // A LUKS2 volume is decrypted here and mounted from the decrypted
         // bytes, read-only. Anything else takes exactly the path it took
         // before: the whole image through the C ABI's path mount, or a
@@ -136,9 +151,12 @@ impl Mount {
     }
 
     /// Unlock and mount the selected region when it is a LUKS2 volume.
-    /// `None` means the region is not LUKS2 and the caller should take its
-    /// usual path.
+    /// `None` means either the region is not LUKS2 or the experimental
+    /// feature is off, and the caller should take its usual path.
     fn open_luks_ro(mt: &MountArgs) -> Result<Option<Self>> {
+        if !mt.experimental {
+            return Ok(None);
+        }
         let Region { src, base, len, .. } = region(&mt.image, mt.part)?;
         let Some(decrypted) = luks_io::unlock_if_luks(src, base, len, mt)? else {
             return Ok(None);
@@ -195,6 +213,7 @@ impl Mount {
     /// openers as dead code.
     #[cfg(all(windows, feature = "mount"))]
     pub fn open_rw(mt: &MountArgs, explicit_rw: bool) -> Result<Self> {
+        Self::check_experimental(mt)?;
         if let Some(m) = Self::open_luks_rw(mt, explicit_rw)? {
             return Ok(m);
         }
@@ -211,7 +230,8 @@ impl Mount {
     // silently treated as a read-only request.
     #[cfg(not(all(windows, feature = "mount")))]
     pub fn open_rw(mt: &MountArgs, explicit_rw: bool) -> Result<Self> {
-        if explicit_rw {
+        Self::check_experimental(mt)?;
+        if explicit_rw && mt.experimental {
             let Region { src, base, len, .. } = region(&mt.image, mt.part)?;
             if let Some(probe) = luks_io::luks_kind(src, base, len)? {
                 Self::refuse_luks_rw(&probe, mt)?;
@@ -244,6 +264,9 @@ impl Mount {
     #[cfg(all(windows, feature = "mount"))]
     fn open_luks_rw(mt: &MountArgs, explicit_rw: bool) -> Result<Option<Self>> {
         use disk_partitions::luks::LuksProbe;
+        if !mt.experimental {
+            return Ok(None);
+        }
         let Region { src, base, len, .. } = region(&mt.image, mt.part)?;
         let Some(probe) = luks_io::luks_kind(Arc::clone(&src), base, len)? else {
             return Ok(None);
@@ -2038,5 +2061,39 @@ mod listing_tests {
                 "a read failure must not look like a missing entry, which is left out"
             ),
         }
+    }
+}
+
+#[cfg(test)]
+mod experimental_tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn args(experimental: bool) -> MountArgs {
+        MountArgs {
+            image: PathBuf::from("unused.img"),
+            part: None,
+            luks_passphrase_file: Some(PathBuf::from("key.txt")),
+            experimental,
+        }
+    }
+
+    #[test]
+    fn the_passphrase_flag_needs_the_experimental_opt_in() {
+        let err = Mount::check_experimental(&args(false))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("--experimental"),
+            "the refusal should name --experimental, got: {err}"
+        );
+        assert!(Mount::check_experimental(&args(true)).is_ok());
+    }
+
+    #[test]
+    fn without_the_passphrase_flag_no_opt_in_is_needed() {
+        let mut mt = args(false);
+        mt.luks_passphrase_file = None;
+        assert!(Mount::check_experimental(&mt).is_ok());
     }
 }

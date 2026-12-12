@@ -1,0 +1,26 @@
+# dev build: the installers from main, as workflow artifacts, never a release.
+#
+# Mark's suggestion (issue #62): give people a build they can download and try
+# without polluting the release list. Every push to main runs the same
+# build-installers.yml a tag runs, with the artifact names prefixed `-dev`.
+# The installers inside are the Cargo version; `-dev` is the artifact name, and
+# nothing is attached to a release. A tester downloads them from the run page.
+name: dev build
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    uses: ./.github/workflows/build-installers.yml
+    with:
+      artifact-prefix: ext4-win-driver-dev

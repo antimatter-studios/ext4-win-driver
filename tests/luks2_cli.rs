@@ -43,13 +43,14 @@ fn image_and_passphrase() -> (PathBuf, PathBuf) {
     (fixture("luks2-basic.img"), fixture("passphrase.txt"))
 }
 
-/// `cat <image> <path> --luks-passphrase-file <file>`, with the two paths
-/// appended after the arguments the caller gave.
+/// `cat <image> <path> --experimental --luks-passphrase-file <file>`, with
+/// the two paths appended after the arguments the caller gave.
 fn cat(image: &Path, file: &str, passphrase: &Path) -> Output {
     ext4(&[
         "cat".as_ref(),
         image.as_os_str(),
         file.as_ref(),
+        "--experimental".as_ref(),
         "--luks-passphrase-file".as_ref(),
         passphrase.as_os_str(),
     ])
@@ -94,6 +95,7 @@ fn ls_lists_the_volume() {
         "ls".as_ref(),
         image.as_os_str(),
         "/".as_ref(),
+        "--experimental".as_ref(),
         "--luks-passphrase-file".as_ref(),
         passphrase.as_os_str(),
     ]);
@@ -152,10 +154,52 @@ fn reading_leaves_the_image_untouched() {
     let _ = ext4(&[
         "tree".as_ref(),
         image.as_os_str(),
+        "--experimental".as_ref(),
         "--luks-passphrase-file".as_ref(),
         passphrase.as_os_str(),
     ]);
 
     let after = sha256_hex(&std::fs::read(&image).expect("re-reading the fixture image"));
     assert_eq!(after, before, "a read-only LUKS2 mount modified the image");
+}
+
+#[test]
+fn without_experimental_the_passphrase_file_is_refused() {
+    let (image, passphrase) = image_and_passphrase();
+    let out = ext4(&[
+        "cat".as_ref(),
+        image.as_os_str(),
+        "/hello.txt".as_ref(),
+        "--luks-passphrase-file".as_ref(),
+        passphrase.as_os_str(),
+    ]);
+    assert!(
+        !out.status.success(),
+        "a passphrase file without --experimental must be refused"
+    );
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        text.contains("--experimental"),
+        "the refusal should name --experimental, got: {text}"
+    );
+}
+
+#[test]
+fn without_experimental_a_luks2_volume_is_not_read() {
+    let image = fixture("luks2-basic.img");
+    let out = ext4(&["cat".as_ref(), image.as_os_str(), "/hello.txt".as_ref()]);
+    assert!(
+        !out.status.success(),
+        "a LUKS2 volume without --experimental must not mount"
+    );
+    assert!(
+        !out.stdout
+            .windows(b"hello from a luks2 volume".len())
+            .any(|w| w == b"hello from a luks2 volume"),
+        "the plaintext was exposed without the experimental opt-in"
+    );
 }

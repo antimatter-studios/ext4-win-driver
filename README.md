@@ -149,15 +149,16 @@ Watch mode (foreground variant of the service, useful for dev / debugging):
 ext4 watch                                  # foreground; logs each arrival
 ```
 
-## LUKS2 (read-only)
+## LUKS2 (read-only, experimental)
 
-A LUKS2 volume is detected automatically — `--part` or not — and unlocked
-with a passphrase, so the same commands browse it:
+LUKS2 support is **experimental** and off unless `--experimental` is given.
+With it, a LUKS2 volume — `--part` or not — is detected and unlocked with a
+passphrase, so the same commands browse it:
 
 ```
-ext4 ls  <image> / --luks-passphrase-file key.txt
-ext4 cat <image> /hello.txt --luks-passphrase-file key.txt
-ext4 mount <whole-disk.img> --part 2 --drive X: --luks-passphrase-file key.txt
+ext4 ls  <image> / --experimental --luks-passphrase-file key.txt
+ext4 cat <image> /hello.txt --experimental --luks-passphrase-file key.txt
+ext4 mount <whole-disk.img> --part 2 --drive X: --experimental --luks-passphrase-file key.txt
 ```
 
 A default (no `--ro`, no `--rw`) mount of a LUKS2 volume proceeds read-only
@@ -178,9 +179,13 @@ pbkdf2-sha256/pbkdf2-sha512, and `aes-xts-plain64` data segments with
 non-`aes-xts` ciphers, integrity protection or a reencryption in progress,
 detached headers, and any keyslot or segment type not listed above.
 
-The auto-mount service unlocks LUKS only when a passphrase file is in its
-launcher command line (append ` --luks-passphrase-file <FILE>` to the
-`ext4-mount` CommandLine above); there is no stored-key flow yet.
+The auto-mount service unlocks LUKS only when both `--experimental` and a
+passphrase file are in its launcher command line (append
+` --experimental --luks-passphrase-file <FILE>` to the `ext4-mount`
+CommandLine above); without `--experimental` a LUKS2 volume is not recognised
+at all, and there is no stored-key flow yet. Experimental means it has not been
+tried on real hardware by anyone but us: test a dummy volume first, never the
+only copy of your data.
 
 ## The skeleton split
 
