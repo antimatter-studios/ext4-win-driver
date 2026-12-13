@@ -42,6 +42,15 @@ jobs:
       attestations: write
     env:
       LLVM_MINGW_VER: 20260421
+      # Authenticode signing. The v0.3.1 submission passed every manifest
+      # check and was then blocked by Microsoft's installer scan, because an
+      # unsigned installer that adds a service and chains a driver installer is
+      # a file nobody stands behind. With these secrets set, `signtool` signs
+      # ext4.exe, the MSI and Setup.exe; without them, scripts/sign-installers.ps1
+      # prints one notice and the build is simply unsigned. The certificate is
+      # a `.pfx` (base64) and its password; neither is in this repository.
+      SIGNING_CERTIFICATE_BASE64: ${{ secrets.SIGNING_CERTIFICATE_BASE64 }}
+      SIGNING_CERTIFICATE_PASSWORD: ${{ secrets.SIGNING_CERTIFICATE_PASSWORD }}
       # Pin -- bumping requires verifying winfsp-rs still builds cleanly
       # against the toolchain. The same archives are what
       # MartinStorsjo.LLVM-MinGW.UCRT installs via winget; we fetch
@@ -195,6 +204,13 @@ jobs:
           if (-not (Test-Path $exe)) { throw "Build did not produce $exe" }
           "Built $exe ($((Get-Item $exe).Length) bytes)"
 
+      # SIGNED BEFORE PACKAGING, so the MSI carries the signed ext4.exe: the
+      # file the installer puts in Program Files is the one with a publisher.
+      - name: sign ext4.exe before packaging
+        if: env.SIGNING_CERTIFICATE_BASE64 != ''
+        shell: pwsh
+        run: ./scripts/sign-installers.ps1 -Path 'target/${{ matrix.rust_target }}/release/ext4.exe'
+
       - name: add WiX extensions + run installer/build.ps1
         shell: pwsh
         run: |
@@ -218,6 +234,11 @@ jobs:
           wix extension list 2>&1
           $exe = "target\${{ matrix.rust_target }}\release\ext4.exe"
           installer\build.ps1 -ExePath $exe -Arch ${{ matrix.arch }}
+
+      - name: sign the MSI and Setup.exe
+        if: env.SIGNING_CERTIFICATE_BASE64 != ''
+        shell: pwsh
+        run: ./scripts/sign-installers.ps1 -Path 'dist'
 
       - name: upload Setup.exe + MSI as workflow artefacts
         uses: actions/upload-artifact@v4
