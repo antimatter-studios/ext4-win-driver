@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SignPath artifact configuration for the driver binary. It is signed
+     before the MSI packages it, so the file the installer puts in Program
+     Files is the signed one. Upload this as the artifact configuration
+     `ext4-exe` in the SignPath project. -->
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <pe-file path="ext4.exe" />
+</artifact-configuration>

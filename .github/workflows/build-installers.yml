@@ -51,6 +51,12 @@ jobs:
       # a `.pfx` (base64) and its password; neither is in this repository.
       SIGNING_CERTIFICATE_BASE64: ${{ secrets.SIGNING_CERTIFICATE_BASE64 }}
       SIGNING_CERTIFICATE_PASSWORD: ${{ secrets.SIGNING_CERTIFICATE_PASSWORD }}
+      # SignPath Foundation (free for OSS): its GitHub Action submits an
+      # artifact to SignPath, which signs it with the foundation's HSM
+      # certificate. The organization ID, project, policy and the two artifact
+      # configuration slugs are repository variables, set once the account and
+      # project exist. Without the token every SignPath step is skipped.
+      SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
       # Pin -- bumping requires verifying winfsp-rs still builds cleanly
       # against the toolchain. The same archives are what
       # MartinStorsjo.LLVM-MinGW.UCRT installs via winget; we fetch
@@ -211,6 +217,40 @@ jobs:
         shell: pwsh
         run: ./scripts/sign-installers.ps1 -Path 'target/${{ matrix.rust_target }}/release/ext4.exe'
 
+      # SIGNPATH, THE FREE OSS ROUTE. SignPath Foundation signs an OSS
+      # project from a GitHub Actions artifact, with its own HSM certificate;
+      # there is no `.pfx` to buy or attach to a runner. The exe is signed
+      # first, then the MSI packages the signed exe, then the MSI and Setup
+      # are signed as a second request. Both are skipped until the account,
+      # the project and the API token exist; `signpath/*.xml` are the two
+      # artifact configurations to upload as `ext4-exe` and `installers`.
+      - name: upload ext4.exe for SignPath
+        id: upload-ext4-signpath
+        if: env.SIGNPATH_API_TOKEN != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: signpath-ext4-${{ matrix.arch }}
+          path: target/${{ matrix.rust_target }}/release/ext4.exe
+          if-no-files-found: error
+
+      - name: sign ext4.exe with SignPath
+        if: env.SIGNPATH_API_TOKEN != ''
+        uses: signpath/github-action-submit-signing-request@v1
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_EXT4_ARTIFACT_CONFIGURATION_SLUG }}
+          github-artifact-id: ${{ steps.upload-ext4-signpath.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: signed-ext4
+
+      - name: use the signed ext4.exe
+        if: env.SIGNPATH_API_TOKEN != ''
+        shell: pwsh
+        run: Copy-Item 'signed-ext4/ext4.exe' 'target/${{ matrix.rust_target }}/release/ext4.exe' -Force
+
       - name: add WiX extensions + run installer/build.ps1
         shell: pwsh
         run: |
@@ -239,6 +279,35 @@ jobs:
         if: env.SIGNING_CERTIFICATE_BASE64 != ''
         shell: pwsh
         run: ./scripts/sign-installers.ps1 -Path 'dist'
+
+      - name: upload the installers for SignPath
+        id: upload-installers-signpath
+        if: env.SIGNPATH_API_TOKEN != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: signpath-installers-${{ matrix.arch }}
+          path: |
+            dist/ext4-win-driver-*-${{ matrix.arch }}-Setup.exe
+            dist/ext4-win-driver-*-${{ matrix.arch }}.msi
+          if-no-files-found: error
+
+      - name: sign the installers with SignPath
+        if: env.SIGNPATH_API_TOKEN != ''
+        uses: signpath/github-action-submit-signing-request@v1
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_INSTALLERS_ARTIFACT_CONFIGURATION_SLUG }}
+          github-artifact-id: ${{ steps.upload-installers-signpath.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: signed-installers
+
+      - name: use the signed installers
+        if: env.SIGNPATH_API_TOKEN != ''
+        shell: pwsh
+        run: Copy-Item 'signed-installers/*' 'dist/' -Force
 
       - name: upload Setup.exe + MSI as workflow artefacts
         uses: actions/upload-artifact@v4

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SignPath artifact configuration for the two installers of one
+     architecture. The Setup.exe is a Burn bundle (a PE); the MSI is a
+     Windows Installer package. Upload this as the artifact configuration
+     `installers` in the SignPath project. -->
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <zip-file>
+    <pe-file path="ext4-win-driver-*-Setup.exe" />
+    <msi-file path="ext4-win-driver-*.msi" />
+  </zip-file>
+</artifact-configuration>
