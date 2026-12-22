@@ -1,0 +1,287 @@
+//! CI's release downloads survive GitHub's release storage being down (#71).
+//!
+//! Every release asset is served by one host, which has answered HTTP 504 for
+//! longer than any retry spans. So a toolchain archive that passed its pinned
+//! SHA-256 is kept in `actions/cache`, and used once it passes that checksum
+//! again. chore comes from rust-fs-core's install-chore action, which keeps its
+//! own verified copy and is tested there; what is held here is that nothing
+//! goes around it. These checks run the download scripts with a stand-in `curl`, and
+//! read the workflows as text; they need bash, but no network and no Windows.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+const DOWNLOAD: &str = "scripts/kept-download.sh";
+const FETCH: &str = "scripts/fetch-llvm.sh";
+const KEPT: &str = "tmp/kept-downloads";
+const LLVM_ACTION: &str = "KyleMayes/install-llvm-action";
+
+const CHORE_ACTION: &str = "antimatter-studios/rust-fs-core/.github/actions/install-chore@latest";
+
+const URL: &str = "https://github.com/o/r/releases/download/v1/tool.zip";
+const PUBLISHED: &str = "the published bytes\n";
+const SHA256: &str = "0b61bacf1b9e06b3c5239fc37519c10ba314e426c59a3f441ebd875cecd44baf";
+
+/// Defines `curl` for the script under test: it answers 504, or writes
+/// `$SERVED` to the `-o` file. Read through `BASH_ENV`.
+const CURL: &str = r#"curl() {
+    local out=
+    while [ $# -gt 0 ]; do
+        if [ "$1" = -o ]; then out="$2"; shift; fi
+        shift
+    done
+    if [ -z "${SERVED:-}" ]; then
+        echo "curl: (22) The requested URL returned error: 504" >&2
+        return 22
+    fi
+    printf '%s' "$SERVED" > "$out"
+}
+"#;
+
+fn root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+}
+
+/// An empty directory of this test's own.
+fn sandbox(name: &str) -> PathBuf {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("kept-{name}"));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("create the sandbox");
+    fs::write(dir.join("curl.sh"), CURL).expect("write the stand-in curl");
+    dir
+}
+
+/// Runs a script in `dir`; `served` is what the host sends, `None` a 504.
+fn run(dir: &Path, script: &str, args: &[&str], served: Option<&str>) -> Output {
+    Command::new("bash")
+        .arg(root().join(script))
+        .args(args)
+        .current_dir(dir)
+        .env("BASH_ENV", dir.join("curl.sh"))
+        .env("SERVED", served.unwrap_or(""))
+        .output()
+        .expect("run bash")
+}
+
+fn download(dir: &Path, served: Option<&str>) -> Output {
+    run(dir, DOWNLOAD, &[URL, SHA256, "kept"], served)
+}
+
+fn kept(dir: &Path) -> Option<String> {
+    fs::read_to_string(dir.join("kept/tool.zip")).ok()
+}
+
+#[test]
+fn a_verified_copy_is_used_when_the_host_answers_504() {
+    let dir = sandbox("outage");
+    let first = download(&dir, Some(PUBLISHED));
+    assert!(first.status.success(), "a healthy download: {first:?}");
+    assert_eq!(kept(&dir).as_deref(), Some(PUBLISHED));
+    let outage = download(&dir, None);
+    assert!(outage.status.success(), "the copy is kept: {outage:?}");
+    assert_eq!(kept(&dir).as_deref(), Some(PUBLISHED));
+}
+
+#[test]
+fn a_tampered_download_is_refused_and_not_kept() {
+    let dir = sandbox("tampered-download");
+    let out = download(&dir, Some("the tampered bytes!\n"));
+    assert!(!out.status.success(), "{out:?}");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("does not match"),
+        "it must fail on the checksum: {out:?}"
+    );
+    assert_eq!(kept(&dir), None);
+}
+
+#[test]
+fn a_tampered_kept_copy_is_refused() {
+    let dir = sandbox("tampered-copy");
+    let tamper = || {
+        fs::create_dir_all(dir.join("kept")).expect("create kept/");
+        fs::write(dir.join("kept/tool.zip"), "the tampered bytes!\n").expect("tamper");
+    };
+    tamper();
+    let outage = download(&dir, None);
+    assert!(!outage.status.success(), "{outage:?}");
+    assert!(
+        String::from_utf8_lossy(&outage.stderr).contains("does not match"),
+        "it must refuse the copy by its checksum: {outage:?}"
+    );
+    assert_eq!(kept(&dir), None, "a refused copy is not left to be used");
+    tamper();
+    let healthy = download(&dir, Some(PUBLISHED));
+    assert!(healthy.status.success(), "{healthy:?}");
+    assert_eq!(kept(&dir).as_deref(), Some(PUBLISHED));
+}
+
+#[test]
+fn an_outage_with_no_copy_still_fails() {
+    let dir = sandbox("no-copy");
+    let out = download(&dir, None);
+    assert!(!out.status.success(), "{out:?}");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("no copy is kept"),
+        "{out:?}"
+    );
+}
+
+#[test]
+fn both_llvm_archives_are_checked_on_both_architectures() {
+    for arch in ["x86_64", "aarch64"] {
+        let dir = sandbox(arch);
+        let out = run(&dir, FETCH, &[arch], Some("not an archive"));
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(!out.status.success(), "{arch}: {out:?}");
+        for archive in ["llvm-mingw-", "LLVM-"] {
+            assert!(
+                said.lines()
+                    .any(|l| l.contains(archive) && l.contains("does not match")),
+                "{arch}: {archive} was not refused by its checksum: {said}"
+            );
+        }
+    }
+}
+
+/// Every workflow and composite action, comments dropped, as (path, text).
+fn workflow_files() -> Vec<(String, String)> {
+    let mut files = Vec::new();
+    let mut dirs = vec![root().join(".github")];
+    while let Some(dir) = dirs.pop() {
+        for entry in fs::read_dir(&dir).unwrap_or_else(|e| panic!("read {}: {e}", dir.display())) {
+            let path = entry.expect("a directory entry").path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else if path.extension().is_some_and(|e| e == "yml" || e == "yaml") {
+                let text = fs::read_to_string(&path)
+                    .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+                let code: Vec<&str> = text
+                    .lines()
+                    .filter(|line| !line.trim_start().starts_with('#'))
+                    .collect();
+                files.push((path.display().to_string(), code.join("\n")));
+            }
+        }
+    }
+    files
+}
+
+/// What a workflow does to get a toolchain past the kept copies.
+fn ways_around(text: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    for line in text.lines() {
+        // This repository's own release is what release.yml publishes.
+        if line.contains("/releases/download/") && !line.contains("${{ github.repository }}") {
+            found.push(line.trim().to_string());
+        }
+    }
+    // The LLVM action downloads with no checksum and no fallback unless it is
+    // told the files are already there.
+    for step in text.split("- name:").filter(|s| s.contains(LLVM_ACTION)) {
+        if !step.lines().any(|l| l.trim() == "cached: 'true'") {
+            found.push(format!("{LLVM_ACTION} downloads LLVM itself"));
+        }
+    }
+    found
+}
+
+#[test]
+fn a_way_around_the_kept_copies_is_recognised() {
+    let raw = "$url = \"https://github.com/mstorsjo/llvm-mingw/releases/download/1/a.zip\"";
+    let own = "$base = \"https://github.com/${{ github.repository }}/releases/download/v1\"";
+    let action = format!("- name: x\n  uses: {LLVM_ACTION}@v2\n  with:\n    version: '18.1'");
+    let cached = format!("{action}\n    cached: 'true'");
+    assert_eq!(ways_around(raw).len(), 1);
+    assert_eq!(ways_around(own).len(), 0);
+    assert_eq!(ways_around(&action).len(), 1);
+    assert_eq!(ways_around(&cached).len(), 0);
+}
+
+#[test]
+fn no_workflow_goes_around_the_kept_copies() {
+    let mut around = Vec::new();
+    let mut fetches = 0;
+    for (path, text) in workflow_files() {
+        around.extend(ways_around(&text).iter().map(|w| format!("{path}: {w}")));
+        for (at, _) in text.match_indices(FETCH) {
+            if text[at + FETCH.len()..].starts_with("')") {
+                continue; // the cache key's hashFiles, not a run
+            }
+            fetches += 1;
+            let before = &text[..at];
+            if !(before.contains("uses: actions/cache@")
+                && before.contains(&format!("path: {KEPT}")))
+            {
+                around.push(format!("{path}: runs {FETCH} with no cache of {KEPT}"));
+            }
+        }
+    }
+    assert!(
+        around.is_empty(),
+        "these fail the job when the release host is down; get LLVM through \
+         {FETCH}:\n{}",
+        around.join("\n")
+    );
+    assert!(fetches > 0, "no workflow runs {FETCH}");
+}
+
+/// What a workflow does to get chore some other way, comments ignored.
+fn ways_around_the_installer(text: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut installed = false;
+    for line in text.lines().map(str::trim) {
+        if line.starts_with('#') {
+            continue;
+        }
+        let command = line.trim_start_matches("- ").trim_start_matches("run: ");
+        if line.contains("install-chore") {
+            installed = true;
+            if !line.ends_with(&format!("uses: {CHORE_ACTION}")) {
+                found.push(format!("not {CHORE_ACTION}: {line}"));
+            }
+        } else if line.contains("antimatter-studios/chore") {
+            found.push(format!("downloads chore itself: {line}"));
+        } else if command.starts_with("chore ") && !installed {
+            found.push(format!("runs chore before installing it: {line}"));
+        }
+    }
+    found
+}
+
+#[test]
+fn each_way_around_the_action_is_recognised() {
+    let good = format!("# antimatter-studios/chore\n- uses: {CHORE_ACTION}\n- run: chore siblings");
+    assert_eq!(ways_around_the_installer(&good), Vec::<String>::new());
+    for bad in [
+        "curl --retry 5 https://github.com/antimatter-studios/chore/releases/download/v1/a",
+        "gh release download -R antimatter-studios/chore",
+        "- uses: ./.github/actions/install-chore",
+        "- uses: antimatter-studios/rust-fs-core/.github/actions/install-chore@v0.7.1",
+        "- run: chore siblings",
+    ] {
+        assert_eq!(ways_around_the_installer(bad).len(), 1, "{bad}");
+    }
+}
+
+#[test]
+fn every_job_gets_chore_from_the_family_installer() {
+    let files = workflow_files();
+    let around: Vec<String> = files
+        .iter()
+        .flat_map(|(path, text)| {
+            ways_around_the_installer(text)
+                .into_iter()
+                .map(move |w| format!("{path}: {w}"))
+        })
+        .collect();
+    assert!(
+        around.is_empty(),
+        "use {CHORE_ACTION}:\n{}",
+        around.join("\n")
+    );
+    assert!(
+        files.iter().any(|(_, text)| text.contains(CHORE_ACTION)),
+        "no workflow installs chore; the guard is looking in the wrong place"
+    );
+}
