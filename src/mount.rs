@@ -949,6 +949,7 @@ mod winfsp_adapter {
         block_size: u64,
         total_blocks: u64,
         free_blocks: u64,
+        uuid: [u8; 16],
     }
 
     impl Ext4Context {
@@ -971,6 +972,7 @@ mod winfsp_adapter {
                 block_size: vi.block_size as u64,
                 total_blocks: vi.total_blocks,
                 free_blocks: vi.free_blocks,
+                uuid: vi.uuid,
             })
         }
 
@@ -1722,7 +1724,9 @@ mod winfsp_adapter {
             .unicode_on_disk(true)
             .pass_query_directory_filename(true)
             .extended_attributes(true)
-            .filesystem_name("ext4");
+            .filesystem_name("ext4")
+            // The volume's own, so Windows never takes two volumes for one.
+            .volume_serial_number(winfsp_fs_skeleton::translate::volume_serial(&ctx.uuid));
         // Default: read-only volume. Drop the flag for `--rw` mounts so
         // WinFsp dispatches mutating ops to our `create`/`write`/etc.
         // handlers instead of short-circuiting them with
