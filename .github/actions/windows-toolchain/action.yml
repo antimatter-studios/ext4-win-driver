@@ -60,23 +60,25 @@ runs:
         rustup target add x86_64-pc-windows-gnullvm
         rustc --version
 
+    - name: resolve the newest LLVM-MinGW and LLVM
+      id: newest-llvm
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: bash scripts/newest-key.sh llvm x86_64
+
     - name: keep the verified LLVM archives for when their host is down
       uses: actions/cache@v4
       with:
         path: tmp/kept-downloads
-        key: kept-llvm-x86_64-${{ hashFiles('scripts/fetch-llvm.sh') }}
+        key: newest-llvm-x86_64-${{ steps.newest-llvm.outputs.key }}
+        restore-keys: newest-llvm-x86_64-
 
     - name: fetch LLVM-MinGW (gnullvm toolchain) and LLVM
       shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
       run: bash scripts/fetch-llvm.sh x86_64
-
-    - name: set up LLVM (libclang for bindgen)
-      uses: KyleMayes/install-llvm-action@v2
-      with:
-        # fetch-llvm.sh has already checked and unpacked it there.
-        version: '18.1'
-        cached: 'true'
-        directory: ${{ runner.temp }}/llvm
 
     - name: install WinFsp (build-time headers + libs)
       shell: pwsh

@@ -9,9 +9,10 @@
        (chains WinFsp's MSI ahead of ours)
 
   Stage 2 needs the WinFsp redistributable MSI in `installer\redist\`.
-  If it's missing the script downloads it from the WinFsp GitHub release
-  pinned by $WinFspVersion / $WinFspUrl below and verifies SHA256 against
-  $WinFspSha256 (sourced from WinFsp's release notes).
+  scripts/fetch-winfsp-msi.sh puts the newest release there with
+  winfsp.record, its version and published SHA256. This script checks the
+  MSI against that record and its Authenticode signature, and bundles
+  nothing that fails either.
 
   By default both artefacts are produced. Pass -MsiOnly to skip the
   bundle stage (e.g. for SCCM/Intune deployments that push WinFsp
@@ -22,8 +23,7 @@
     - Extensions:
         wix extension add WixToolset.Util.wixext
         wix extension add WixToolset.BootstrapperApplications.wixext  # bundle UI (WiX 7 -- was Bal in WiX 4)
-    - Internet access on first build (to fetch WinFsp), or pre-populated
-      installer\redist\winfsp-<ver>.msi.
+    - The WinFsp MSI: `bash scripts/fetch-winfsp-msi.sh` (needs gh).
 
 .PARAMETER ExePath
   Path to the release ext4.exe. Required.
@@ -73,24 +73,6 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-
-# ----------------------------------------------------------------------------
-# WinFsp redistributable pin.
-#
-# Bump these together when a new WinFsp release ships:
-#   1. Update $WinFspVersion (4-part version -- matches the MSI's
-#      ProductVersion, used by Bundle.wxs DetectCondition).
-#   2. Update $WinFspMsiName + $WinFspUrl from the GitHub release page
-#      https://github.com/winfsp/winfsp/releases.
-#   3. Update $WinFspSha256 -- copy from the release notes' "SHA256" block.
-#
-# Leaving $WinFspSha256 empty disables verification (DEV ONLY -- never ship
-# a bundle built that way; CI must hard-fail on empty).
-# ----------------------------------------------------------------------------
-$WinFspVersion = '2.1.25156'
-$WinFspMsiName = 'winfsp-2.1.25156.msi'
-$WinFspUrl     = "https://github.com/winfsp/winfsp/releases/download/v2.1/$WinFspMsiName"
-$WinFspSha256  = '073a70e00f77423e34bed98b86e600def93393ba5822204fac57a29324db9f7a'
 
 # ----------------------------------------------------------------------------
 # Resolve paths. Script can be invoked from anywhere -- anchor to its dir.
@@ -228,34 +210,31 @@ if ($MsiOnly) {
 }
 
 # ============================================================================
-# Stage 2 -- fetch WinFsp MSI (if missing), then build the Burn bundle.
+# Stage 2 -- check the WinFsp MSI, then build the Burn bundle.
 # ============================================================================
-if (-not (Test-Path $redistDir)) {
-    New-Item -ItemType Directory -Path $redistDir -Force | Out-Null
+$record = Join-Path $redistDir 'winfsp.record'
+if (-not (Test-Path $record)) {
+    throw "No WinFsp to bundle: $record is missing. Run: bash scripts/fetch-winfsp-msi.sh"
+}
+$WinFspVersion, $WinFspMsiName, $WinFspUrl, $WinFspSha256 = (Get-Content $record -TotalCount 1) -split "`t"
+if ($WinFspSha256 -notmatch '^[0-9a-f]{64}$') {
+    throw "$record holds no SHA256 for WinFsp. Run: bash scripts/fetch-winfsp-msi.sh"
 }
 $winFspMsi = Join-Path $redistDir $WinFspMsiName
 
-if (-not (Test-Path $winFspMsi)) {
-    Write-Host ""
-    Write-Host "[2/2] WinFsp MSI not cached; downloading..."
-    Write-Host "      $WinFspUrl"
-    # TLS 1.2 -- older PS defaults break on github.com.
-    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-    Invoke-WebRequest -Uri $WinFspUrl -OutFile $winFspMsi -UseBasicParsing
+$actual = (Get-FileHash -Algorithm SHA256 $winFspMsi).Hash.ToLowerInvariant()
+if ($actual -ne $WinFspSha256) {
+    Remove-Item -Force $winFspMsi
+    throw "WinFsp MSI SHA256 mismatch.`n  expected: $WinFspSha256`n  actual:   $actual`nRemoved the file; it came from $WinFspUrl."
 }
-
-# SHA256 verification -- refuse to ship an unverified bundle.
-if ($WinFspSha256) {
-    $actual = (Get-FileHash -Algorithm SHA256 $winFspMsi).Hash.ToLowerInvariant()
-    $expected = $WinFspSha256.ToLowerInvariant()
-    if ($actual -ne $expected) {
-        Remove-Item -Force $winFspMsi
-        throw "WinFsp MSI SHA256 mismatch.`n  expected: $expected`n  actual:   $actual`nRemoved cached file; re-run after verifying $WinFspUrl."
-    }
-    Write-Host "WinFsp SHA256 verified."
-} else {
-    Write-Warning "WinFspSha256 is empty -- bundle will be built without integrity check. DO NOT RELEASE."
+# The checksum says it is the file on the release; the signature, that WinFsp's
+# publisher made it.
+$signature = Get-AuthenticodeSignature $winFspMsi
+$signer = $signature.SignerCertificate.Subject
+if ($signature.Status -ne 'Valid' -or $signer -notmatch 'O="?Navimatics') {
+    throw "WinFsp MSI signature is $($signature.Status), signed by '$signer'; expected a valid one from Navimatics."
 }
+Write-Host "WinFsp $WinFspVersion verified: SHA256 $actual, signed by $signer"
 
 Push-Location $scriptDir
 try {

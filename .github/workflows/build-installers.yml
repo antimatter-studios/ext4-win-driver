@@ -113,23 +113,25 @@ jobs:
           rustup target add ${{ matrix.rust_target }}
           rustc --version
 
+      - name: resolve the newest LLVM-MinGW and LLVM
+        id: newest-llvm
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/newest-key.sh llvm ${{ matrix.llvm_arch }}
+
       - name: keep the verified LLVM archives for when their host is down
         uses: actions/cache@v4
         with:
           path: tmp/kept-downloads
-          key: kept-llvm-${{ matrix.llvm_arch }}-${{ hashFiles('scripts/fetch-llvm.sh') }}
+          key: newest-llvm-${{ matrix.llvm_arch }}-${{ steps.newest-llvm.outputs.key }}
+          restore-keys: newest-llvm-${{ matrix.llvm_arch }}-
 
       - name: fetch LLVM-MinGW (gnullvm toolchain) and LLVM, ${{ matrix.arch }}
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: bash scripts/fetch-llvm.sh ${{ matrix.llvm_arch }}
-
-      - name: set up LLVM (libclang for bindgen)
-        uses: KyleMayes/install-llvm-action@v2
-        with:
-          # fetch-llvm.sh has already checked and unpacked it there.
-          version: '18.1'
-          cached: 'true'
-          directory: ${{ runner.temp }}/llvm
 
       - name: install WinFsp (build-time headers + libs)
         shell: pwsh
@@ -237,13 +239,25 @@ jobs:
         shell: pwsh
         run: Copy-Item 'signed-ext4/ext4.exe' 'target/${{ matrix.rust_target }}/release/ext4.exe' -Force
 
-      # build.ps1 downloads the WinFsp MSI only when it is not here, and
-      # checks its pinned SHA-256 either way.
+      - name: resolve the newest WinFsp
+        id: newest-winfsp
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/newest-key.sh winfsp
+
       - name: keep the WinFsp MSI for when its host is down
         uses: actions/cache@v4
         with:
           path: installer/redist
-          key: kept-winfsp-msi-${{ hashFiles('installer/build.ps1') }}
+          key: newest-winfsp-msi-${{ steps.newest-winfsp.outputs.key }}
+          restore-keys: newest-winfsp-msi-
+
+      - name: fetch the WinFsp MSI the installer bundles
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/fetch-winfsp-msi.sh
 
       - name: add WiX extensions + run installer/build.ps1
         shell: pwsh
