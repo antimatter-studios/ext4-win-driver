@@ -213,11 +213,7 @@ jobs:
       # are uploaded below, pass or fail.
       - run: bash ../rust-fs-core/scripts/tier.sh --refuse-skips check -- cargo check --locked --no-default-features
       - run: bash ../rust-fs-core/scripts/tier.sh --refuse-skips clippy -- cargo clippy --locked --no-default-features --all-targets -- -D warnings
-      # The token is for tests/kept_release_downloads.rs, whose fetch script asks
-      # the release API which version is the newest.
       - run: bash ../rust-fs-core/scripts/tier.sh --refuse-skips test -- cargo test --locked --no-default-features
-        env:
-          GH_TOKEN: ${{ github.token }}
 
       - name: upload tier logs
         if: always()

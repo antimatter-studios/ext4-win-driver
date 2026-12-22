@@ -5,8 +5,9 @@
 //! SHA-256 is kept in `actions/cache`, and used once it passes that checksum
 //! again. chore comes from rust-fs-core's install-chore action, which keeps its
 //! own verified copy and is tested there; what is held here is that nothing
-//! goes around it. These checks run the download scripts with a stand-in `curl`, and
-//! read the workflows as text; they need bash, but no network and no Windows.
+//! goes around it. These checks run the download scripts with a stand-in `curl`
+//! and release API, and read the workflows as text; they need bash and jq, but
+//! no network and no Windows.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -23,9 +24,17 @@ const URL: &str = "https://github.com/o/r/releases/download/v1/tool.zip";
 const PUBLISHED: &str = "the published bytes\n";
 const SHA256: &str = "0b61bacf1b9e06b3c5239fc37519c10ba314e426c59a3f441ebd875cecd44baf";
 
-/// Defines `curl` for the script under test: it answers 504, or writes
-/// `$SERVED` to the `-o` file. Read through `BASH_ENV`.
-const CURL: &str = r#"curl() {
+/// Defines `curl` and `gh` for the script under test, read through `BASH_ENV`.
+/// `curl` answers 504, or writes `$SERVED` to the `-o` file. `gh api` puts
+/// `releases.json` through the caller's own filter, and `gh` does nothing else.
+const STAND_INS: &str = r#"gh() {
+    if [ "$1" != api ] || [ "$3" != --jq ]; then
+        echo "stand-in gh: $*" >&2
+        return 2
+    fi
+    jq -r "$4" releases.json
+}
+curl() {
     local out=
     while [ $# -gt 0 ]; do
         if [ "$1" = -o ]; then out="$2"; shift; fi
@@ -50,7 +59,7 @@ fn sandbox(name: &str) -> PathBuf {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("kept-{run}{name}"));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).expect("create the sandbox");
-    fs::write(dir.join("curl.sh"), CURL).expect("write the stand-in curl");
+    fs::write(dir.join("stand-ins.sh"), STAND_INS).expect("write the stand-ins");
     dir
 }
 
@@ -60,7 +69,7 @@ fn run(dir: &Path, script: &str, args: &[&str], served: Option<&str>) -> Output 
         .arg(root().join(script))
         .args(args)
         .current_dir(dir)
-        .env("BASH_ENV", dir.join("curl.sh"))
+        .env("BASH_ENV", dir.join("stand-ins.sh"))
         .env("SERVED", served.unwrap_or(""))
         .output()
         .expect("run bash")
@@ -129,10 +138,27 @@ fn an_outage_with_no_copy_still_fails() {
     );
 }
 
+/// One release holding both archives for `arch`, each published with `SHA256`.
+fn publish_llvm(dir: &Path, arch: &str) {
+    let assets = [
+        format!("llvm-mingw-20990102-ucrt-{arch}.zip"),
+        format!("clang+llvm-99.1.7-{arch}-pc-windows-msvc.tar.zst"),
+    ]
+    .map(|name| {
+        format!(
+            r#"{{"name":"{name}","digest":"sha256:{SHA256}","browser_download_url":"https://github.com/o/r/releases/download/v1/{name}"}}"#
+        )
+    })
+    .join(",");
+    let releases = format!(r#"[{{"draft":false,"prerelease":false,"assets":[{assets}]}}]"#);
+    fs::write(dir.join("releases.json"), releases).expect("write the releases");
+}
+
 #[test]
 fn both_llvm_archives_are_checked_on_both_architectures() {
     for arch in ["x86_64", "aarch64"] {
         let dir = sandbox(arch);
+        publish_llvm(&dir, arch);
         let out = run(&dir, FETCH, &[arch], Some("not an archive"));
         let said = String::from_utf8_lossy(&out.stderr).into_owned();
         assert!(!out.status.success(), "{arch}: {out:?}");
