@@ -25,11 +25,11 @@ jobs:
           - arch: x64
             runner: windows-latest
             rust_target: x86_64-pc-windows-gnullvm
-            llvm_mingw_archive: llvm-mingw-20260421-ucrt-x86_64.zip
+            llvm_arch: x86_64
           - arch: arm64
             runner: windows-11-arm
             rust_target: aarch64-pc-windows-gnullvm
-            llvm_mingw_archive: llvm-mingw-20260421-ucrt-aarch64.zip
+            llvm_arch: aarch64
     runs-on: ${{ matrix.runner }}
     # The installers are attested (attest-build-provenance) so anyone can run
     # `gh attestation verify` on the file the release serves. `id-token` signs
@@ -41,7 +41,6 @@ jobs:
       id-token: write
       attestations: write
     env:
-      LLVM_MINGW_VER: 20260421
       # Authenticode signing. The v0.3.1 submission passed every manifest
       # check and was then blocked by Microsoft's installer scan, because an
       # unsigned installer that adds a service and chains a driver installer is
@@ -57,10 +56,6 @@ jobs:
       # configuration slugs are repository variables, set once the account and
       # project exist. Without the token every SignPath step is skipped.
       SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
-      # Pin -- bumping requires verifying winfsp-rs still builds cleanly
-      # against the toolchain. The same archives are what
-      # MartinStorsjo.LLVM-MinGW.UCRT installs via winget; we fetch
-      # them directly to avoid winget's interactive prompts.
 
     steps:
       - uses: actions/checkout@v4
@@ -118,31 +113,22 @@ jobs:
           rustup target add ${{ matrix.rust_target }}
           rustc --version
 
-      - name: install LLVM-MinGW (gnullvm toolchain, ${{ matrix.arch }})
-        shell: pwsh
-        run: |
-          # LLVM-MinGW provides the gnullvm runtime + sysroot. Its
-          # standalone GitHub-release zip does NOT ship libclang.dll
-          # (only clang.exe and friends), so libclang for bindgen is
-          # installed via a separate step below.
-          $url = "https://github.com/mstorsjo/llvm-mingw/releases/download/${{ env.LLVM_MINGW_VER }}/${{ matrix.llvm_mingw_archive }}"
-          $zip = "$env:RUNNER_TEMP\llvm-mingw.zip"
-          Invoke-WebRequest -Uri $url -OutFile $zip
-          Expand-Archive -Path $zip -DestinationPath "$env:RUNNER_TEMP\llvm-mingw" -Force
-          $extracted = Get-ChildItem "$env:RUNNER_TEMP\llvm-mingw" -Directory | Select-Object -First 1
-          $bin = Join-Path $extracted.FullName 'bin'
-          "Adding $bin to PATH"
-          Add-Content -Path $env:GITHUB_PATH -Value $bin
+      - name: keep the verified LLVM archives for when their host is down
+        uses: actions/cache@v4
+        with:
+          path: tmp/kept-downloads
+          key: kept-llvm-${{ matrix.llvm_arch }}-${{ hashFiles('scripts/fetch-llvm.sh') }}
 
-      - name: install LLVM (libclang for bindgen)
+      - name: fetch LLVM-MinGW (gnullvm toolchain) and LLVM, ${{ matrix.arch }}
+        shell: bash
+        run: bash scripts/fetch-llvm.sh ${{ matrix.llvm_arch }}
+
+      - name: set up LLVM (libclang for bindgen)
         uses: KyleMayes/install-llvm-action@v2
         with:
-          # Pin to LLVM 18 -- the last release with stable Windows
-          # ARM64 binaries on the action's manifest, and old enough to
-          # parse LLVM-MinGW's clang-22 sysroot headers without the
-          # AVX-512 self-compile errors a same-version libclang trips
-          # on. Action sets LIBCLANG_PATH for us.
+          # fetch-llvm.sh has already checked and unpacked it there.
           version: '18.1'
+          cached: 'true'
           directory: ${{ runner.temp }}/llvm
 
       - name: install WinFsp (build-time headers + libs)
@@ -250,6 +236,14 @@ jobs:
         if: env.SIGNPATH_API_TOKEN != ''
         shell: pwsh
         run: Copy-Item 'signed-ext4/ext4.exe' 'target/${{ matrix.rust_target }}/release/ext4.exe' -Force
+
+      # build.ps1 downloads the WinFsp MSI only when it is not here, and
+      # checks its pinned SHA-256 either way.
+      - name: keep the WinFsp MSI for when its host is down
+        uses: actions/cache@v4
+        with:
+          path: installer/redist
+          key: kept-winfsp-msi-${{ hashFiles('installer/build.ps1') }}
 
       - name: add WiX extensions + run installer/build.ps1
         shell: pwsh

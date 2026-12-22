@@ -14,11 +14,6 @@
 name: windows-toolchain
 description: Siblings at their pins, then Rust (x86_64 gnullvm), LLVM-MinGW, libclang, WinFsp and the fsctl.h patch
 
-inputs:
-  llvm-mingw-version:
-    description: LLVM-MinGW release tag (kept in step with release.yml's LLVM_MINGW_VER)
-    required: true
-
 runs:
   using: composite
   steps:
@@ -65,27 +60,22 @@ runs:
         rustup target add x86_64-pc-windows-gnullvm
         rustc --version
 
-    - name: install LLVM-MinGW (gnullvm toolchain)
-      shell: pwsh
-      run: |
-        # Provides the gnullvm runtime + sysroot. Its standalone
-        # release zip does NOT ship libclang.dll, so libclang for
-        # bindgen comes from the separate step below.
-        $url = "https://github.com/mstorsjo/llvm-mingw/releases/download/${{ inputs.llvm-mingw-version }}/llvm-mingw-${{ inputs.llvm-mingw-version }}-ucrt-x86_64.zip"
-        $zip = "$env:RUNNER_TEMP\llvm-mingw.zip"
-        Invoke-WebRequest -Uri $url -OutFile $zip
-        Expand-Archive -Path $zip -DestinationPath "$env:RUNNER_TEMP\llvm-mingw" -Force
-        $extracted = Get-ChildItem "$env:RUNNER_TEMP\llvm-mingw" -Directory | Select-Object -First 1
-        Add-Content -Path $env:GITHUB_PATH -Value (Join-Path $extracted.FullName 'bin')
+    - name: keep the verified LLVM archives for when their host is down
+      uses: actions/cache@v4
+      with:
+        path: tmp/kept-downloads
+        key: kept-llvm-x86_64-${{ hashFiles('scripts/fetch-llvm.sh') }}
 
-    - name: install LLVM (libclang for bindgen)
+    - name: fetch LLVM-MinGW (gnullvm toolchain) and LLVM
+      shell: bash
+      run: bash scripts/fetch-llvm.sh x86_64
+
+    - name: set up LLVM (libclang for bindgen)
       uses: KyleMayes/install-llvm-action@v2
       with:
-        # Pinned to 18.1 for the same reason release.yml pins it: old
-        # enough to parse LLVM-MinGW's clang-22 sysroot headers
-        # without the AVX-512 self-compile errors a same-version
-        # libclang trips on.
+        # fetch-llvm.sh has already checked and unpacked it there.
         version: '18.1'
+        cached: 'true'
         directory: ${{ runner.temp }}/llvm
 
     - name: install WinFsp (build-time headers + libs)
