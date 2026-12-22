@@ -247,6 +247,12 @@ host = "host"
 command = "bash scripts/stage-luks2-fixture.sh {run_id}"
 expect_exit = 0
 
+[ops.win-serial-via-mount]
+# The volume serial number `vol` prints for the drive.
+host = "vm"
+command = "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File '{vm.harness_root}/../winfsp-fs-skeleton/scripts/vm/win-serial-via-mount.ps1' -Lib '{vm.harness_root}/scripts/vm/_lib.ps1' -BinaryCmd '{vm.workdir}/target/release/ext4.exe mount {vm.workdir}/{scenario.image} --drive {step.drive}:' -ReadyLine 'ext4 mounted at' -Drive '{step.drive}' -ExpectSerial '{step.expect_serial}'"
+expect_exit = 0
+
 [ops.win-ls-via-mount-luks]
 host = "vm"
 command = "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File '{vm.harness_root}/scripts/vm/win-ls-via-mount.ps1' -BinaryCmd '{vm.workdir}/target/release/ext4.exe mount {vm.workdir}/{scenario.image} --drive {step.drive}: --experimental --luks-passphrase-file {vm.workdir}/{step.passphrase_file}' -ReadyLine 'ext4 mounted at' -Drive '{step.drive}' -Path '{step.path}' -ExpectNames '{step.expect_names_csv?}' -ExpectCount '{step.expect_count?}'"
