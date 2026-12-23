@@ -30,9 +30,8 @@ ext4" verb on `.img` files, and Start Menu shortcuts.
    wix extension add WixToolset.BootstrapperApplications.wixext   # bundle UI (WiX 7+; was WixToolset.Bal.wixext in WiX 4)
    ```
    Or via winget: `winget install WiXToolset.WiX`.
-3. **Internet access on first build** — `build.ps1` downloads the WinFsp
-   redistributable MSI into `installer\redist\` and caches it. Subsequent
-   builds are offline.
+3. **The WinFsp MSI** — `bash scripts/fetch-winfsp-msi.sh` puts the newest
+   release in `installer\redist\` (see below). It needs `gh`, logged in.
 
 ## Build
 
@@ -76,21 +75,21 @@ The script PE-sniffs `$ExePath` at startup and prints a warning if its
 MSI still builds — Burn will install it cleanly — but the binary will
 not run on the host CPU.
 
-## Bumping the WinFsp pin
+## The bundled WinFsp
 
 ```sh
-installer/update-winfsp-pin.sh           # check for drift (exit 1 if stale)
-installer/update-winfsp-pin.sh --apply   # rewrite build.ps1 in place
+bash scripts/fetch-winfsp-msi.sh
 ```
 
-The script queries the WinFsp GitHub releases via `gh`, picks the latest
-non-prerelease tag, finds the `winfsp-<ver>.msi` asset, reads its SHA256
-from the asset metadata, and updates the four `$WinFsp*` constants near
-the top of [`build.ps1`](build.ps1). Requires `gh` (authenticated) and
-`jq`.
+No WinFsp version is written in this repository. The script asks GitHub for
+the newest full release, checks the MSI against the SHA256 published for it,
+and writes the version and checksum to `installer/redist/winfsp.record`.
+[`build.ps1`](build.ps1) checks the MSI against that record again, and that
+Windows accepts its signature as Navimatics', before bundling it. With GitHub
+down, the script uses the last MSI it verified and warns which version it is.
 
-`$WinFspVersion` feeds `Bundle.wxs`'s `DetectCondition` so end users
-already running a newer WinFsp don't get downgraded.
+The version feeds `Bundle.wxs`'s `DetectCondition` so end users already
+running a newer WinFsp don't get downgraded.
 
 ## What the MSI does
 

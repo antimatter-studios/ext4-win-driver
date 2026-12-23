@@ -93,8 +93,6 @@ jobs:
     runs-on: windows-latest
     needs: [matrix-images]
     timeout-minutes: 75
-    env:
-      LLVM_MINGW_VER: 20260421
     defaults:
       run:
         shell: bash
@@ -103,8 +101,6 @@ jobs:
 
       - name: siblings + Windows toolchain (Rust gnullvm, LLVM-MinGW, libclang, WinFsp, fsctl.h patch)
         uses: ./.github/actions/windows-toolchain
-        with:
-          llvm-mingw-version: ${{ env.LLVM_MINGW_VER }}
 
       - uses: actions/cache@v4
         with:

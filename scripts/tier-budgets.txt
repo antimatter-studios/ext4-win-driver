@@ -16,7 +16,7 @@
 #   check-windows  239 / 12,643 cold, 157 / 9,000 warm (CI)         320 / 16,900
 #   build-windows  229 / 12,138 cold (CI windows-latest)            305 / 16,200
 #   clippy         2 / 187 (CI ubuntu and macos, cold and warm)     3 / 250
-#   test           104 / 4,950 cold (CI macos, run 37480343568)     139 / 6,600
+#   test           147 / 7,590 (CI ubuntu and macos)                196 / 8,950
 #   matrix         494 / 29,895 green (CI windows-latest)           660 / 39,900
 #
 # Measured on GitHub's runners from the verdict lines of runs 37071187610,
@@ -50,5 +50,11 @@ clippy            3    250
 # tier passed and printed 6,709 bytes against the 6,600 row, so the row was
 # already under the measurement. 8,950 is that measurement plus a third, the
 # same rule the rows above it follow.
-test            139   8950
+# THE LINE LIMIT MOVED ON 2026-12-22, from 139: the guards on CI's downloads
+# (#73) add a line per test and six per test file, and the tier passed all 74
+# tests and printed 147 / 7,590 on ubuntu and on macOS
+# (https://github.com/antimatter-studios/ext4-win-driver/actions/runs/51121692321/job/157868734096
+# and run 51129379927, job macos-latest). 196 is 147 plus a third; the byte
+# limit already fits and stays.
+test            196   8950
 matrix          660  39900
