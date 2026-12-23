@@ -5,8 +5,9 @@
 //! SHA-256 is kept in `actions/cache`, and used once it passes that checksum
 //! again. chore comes from rust-fs-core's install-chore action, which keeps its
 //! own verified copy and is tested there; what is held here is that nothing
-//! goes around it. These checks run the download scripts with a stand-in `curl`, and
-//! read the workflows as text; they need bash, but no network and no Windows.
+//! goes around it. These checks run the download scripts with a stand-in `curl`
+//! and release API, and read the workflows as text; they need bash and jq, but
+//! no network and no Windows.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -23,9 +24,17 @@ const URL: &str = "https://github.com/o/r/releases/download/v1/tool.zip";
 const PUBLISHED: &str = "the published bytes\n";
 const SHA256: &str = "0b61bacf1b9e06b3c5239fc37519c10ba314e426c59a3f441ebd875cecd44baf";
 
-/// Defines `curl` for the script under test: it answers 504, or writes
-/// `$SERVED` to the `-o` file. Read through `BASH_ENV`.
-const CURL: &str = r#"curl() {
+/// Defines `curl` and `gh` for the script under test, read through `BASH_ENV`.
+/// `curl` answers 504, or writes `$SERVED` to the `-o` file. `gh api` puts
+/// `releases.json` through the caller's own filter, and `gh` does nothing else.
+const STAND_INS: &str = r#"gh() {
+    if [ "$1" != api ] || [ "$3" != --jq ]; then
+        echo "stand-in gh: $*" >&2
+        return 2
+    fi
+    jq -r "$4" releases.json
+}
+curl() {
     local out=
     while [ $# -gt 0 ]; do
         if [ "$1" = -o ]; then out="$2"; shift; fi
@@ -43,12 +52,14 @@ fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
-/// An empty directory of this test's own.
+/// An empty directory of this test's own. `KEPT_SANDBOX` keeps the run inside
+/// `no_test_here_reaches_the_real_release_api` out of this one's directories.
 fn sandbox(name: &str) -> PathBuf {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("kept-{name}"));
+    let run = std::env::var("KEPT_SANDBOX").unwrap_or_default();
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("kept-{run}{name}"));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).expect("create the sandbox");
-    fs::write(dir.join("curl.sh"), CURL).expect("write the stand-in curl");
+    fs::write(dir.join("stand-ins.sh"), STAND_INS).expect("write the stand-ins");
     dir
 }
 
@@ -58,7 +69,7 @@ fn run(dir: &Path, script: &str, args: &[&str], served: Option<&str>) -> Output 
         .arg(root().join(script))
         .args(args)
         .current_dir(dir)
-        .env("BASH_ENV", dir.join("curl.sh"))
+        .env("BASH_ENV", dir.join("stand-ins.sh"))
         .env("SERVED", served.unwrap_or(""))
         .output()
         .expect("run bash")
@@ -127,10 +138,27 @@ fn an_outage_with_no_copy_still_fails() {
     );
 }
 
+/// One release holding both archives for `arch`, each published with `SHA256`.
+fn publish_llvm(dir: &Path, arch: &str) {
+    let assets = [
+        format!("llvm-mingw-20990102-ucrt-{arch}.zip"),
+        format!("clang+llvm-99.1.7-{arch}-pc-windows-msvc.tar.zst"),
+    ]
+    .map(|name| {
+        format!(
+            r#"{{"name":"{name}","digest":"sha256:{SHA256}","browser_download_url":"https://github.com/o/r/releases/download/v1/{name}"}}"#
+        )
+    })
+    .join(",");
+    let releases = format!(r#"[{{"draft":false,"prerelease":false,"assets":[{assets}]}}]"#);
+    fs::write(dir.join("releases.json"), releases).expect("write the releases");
+}
+
 #[test]
 fn both_llvm_archives_are_checked_on_both_architectures() {
     for arch in ["x86_64", "aarch64"] {
         let dir = sandbox(arch);
+        publish_llvm(&dir, arch);
         let out = run(&dir, FETCH, &[arch], Some("not an archive"));
         let said = String::from_utf8_lossy(&out.stderr).into_owned();
         assert!(!out.status.success(), "{arch}: {out:?}");
@@ -142,6 +170,84 @@ fn both_llvm_archives_are_checked_on_both_architectures() {
             );
         }
     }
+}
+
+/// Runs every other test in this file with a `gh` and a `curl` on `PATH` that
+/// record the call and fail. A stand-in is a shell function, which bash finds
+/// before `PATH`, so only a call that would leave the machine is recorded.
+#[test]
+fn no_test_here_reaches_the_real_release_api() {
+    const THIS: &str = "no_test_here_reaches_the_real_release_api";
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("kept-tripwire");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("create the tripwire directory");
+    let tripwire = r#"for tool in gh curl; do
+    printf '#!/bin/sh\necho "%s $*" >>"%s/reached"\nexit 1\n' "$tool" "$PWD" >"$tool"
+    chmod +x "$tool"
+done
+PATH="$PWD:$PATH"
+gh tripwire-check
+[ -s reached ] || { echo "the tripwire records nothing" >&2; exit 1; }
+rm reached
+"$@""#;
+    let out = Command::new("bash")
+        .args(["-c", tripwire, "tripwire"])
+        .arg(std::env::current_exe().expect("this test binary"))
+        .args(["--skip", THIS])
+        .env("KEPT_SANDBOX", "tripwire-")
+        .current_dir(&dir)
+        .output()
+        .expect("run bash");
+    let reached = fs::read_to_string(dir.join("reached")).unwrap_or_default();
+    assert!(
+        reached.is_empty(),
+        "these calls went to the real release host or API:\n{reached}"
+    );
+    assert!(out.status.success(), "{out:?}");
+}
+
+/// The lines that give a token to the job in `ci` that runs the test tier:
+/// its own, and those that every job inherits.
+fn tokens_for_the_test_tier(ci: &str) -> Vec<String> {
+    let (shared, jobs) = ci.split_once("\njobs:\n").expect("ci.yml has jobs");
+    let mut job = Vec::new();
+    let mut found = None;
+    for line in jobs.lines().chain(["  end:"]) {
+        if line.starts_with("  ") && !line.starts_with("   ") {
+            if job
+                .iter()
+                .any(|l: &&str| l.contains("tier.sh --refuse-skips test "))
+            {
+                found = Some(std::mem::take(&mut job));
+            }
+            job.clear();
+        }
+        job.push(line);
+    }
+    shared
+        .lines()
+        .chain(found.expect("a job in ci.yml runs the test tier"))
+        .filter(|l| {
+            ["GH_TOKEN", "GITHUB_TOKEN", "github.token"]
+                .iter()
+                .any(|t| l.contains(t))
+        })
+        .map(|l| l.trim().to_string())
+        .collect()
+}
+
+#[test]
+fn the_test_tier_is_given_no_token() {
+    let files = workflow_files();
+    let (_, ci) = files
+        .iter()
+        .find(|(path, _)| path.ends_with("ci.yml"))
+        .expect("ci.yml");
+    assert_eq!(
+        tokens_for_the_test_tier(ci),
+        Vec::<String>::new(),
+        "a test that needs a token needs the real release API"
+    );
 }
 
 /// Every workflow and composite action, comments dropped, as (path, text).
