@@ -1291,6 +1291,30 @@
       "volume_params": {
         "image_type": "basic"
       }
+    },
+    "mount-volume-serial": {
+      "status": "pending",
+      "image": "ext4-basic.img",
+      "_attempts": [],
+      "volume_params": {
+        "image_type": "basic"
+      },
+      "_notes": "The volume serial number Windows shows is the volume's own: the first eight digits of the UUID matrix.yml gives the image with tune2fs (e4b7c190-52ad-4f38-8c16-0d9be3a75f42), never a constant.",
+      "recipe": [
+        {
+          "op": "build-ext4-image"
+        },
+        {
+          "op": "ship-to-vm",
+          "src": "{image_dir}/{run_id}/ext4-basic.img",
+          "dest": "{vm.workdir}/ext4-basic.img"
+        },
+        {
+          "op": "win-serial-via-mount",
+          "drive": "S",
+          "expect_serial": "E4B7-C190"
+        }
+      ]
     }
   }
 }

@@ -64,7 +64,7 @@ vars:
   # listed (#11), and disks already attached when the service or the
   # watcher starts are mounted without a replug (#23).
   SKELETON_URL: https://github.com/antimatter-studios/winfsp-fs-skeleton.git
-  SKELETON_REF: v0.2.2
+  SKELETON_REF: c40f8d2cab032243d7dbee917a4f001dd69e0b25
   # Pinned to a COMMIT, not a branch: upstream's 0.13.2, which our fork
   # now matches. It holds the gnullvm guard-strategy fix, and stops set_name
   # writing a NUL into directory entries, which made Explorer list a directory

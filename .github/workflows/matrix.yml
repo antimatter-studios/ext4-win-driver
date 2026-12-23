@@ -72,6 +72,8 @@ jobs:
               || { echo "building '$t' failed; see tmp/logs/matrix-images.log"; cat tmp/logs/matrix-images.log; exit 1; }
           done
           sudo chown -R "$(id -u):$(id -g)" ext4-images
+          # The UUID mount-volume-serial expects, given by e2fsprogs.
+          tune2fs -U e4b7c190-52ad-4f38-8c16-0d9be3a75f42 ext4-images/basic/ext4-basic.img
           ls -l ext4-images/*/
       - uses: actions/upload-artifact@v4
         with:
@@ -186,6 +188,28 @@ jobs:
         env:
           INSTALLER: ${{ inputs.installer }}
 
+      # TWO DRIVERS ON ONE PC. A sibling's newest published installer goes on
+      # beside this one and comes off again, and the matrix below then mounts
+      # with what is left.
+      - name: erofs-win-driver installs beside it, and leaves without taking it along
+        if: inputs.installer != ''
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $repo = 'antimatter-studios/erofs-win-driver'
+          $tag = gh release list --repo $repo --limit 1 --json tagName --jq '.[0].tagName'
+          if (-not $tag) { throw "$repo has no release" }
+          gh release download $tag --repo $repo --pattern '*-x64-Setup.exe' --dir sibling
+          if ($LASTEXITCODE -ne 0) { throw "could not download $repo $tag" }
+          $setup = (Get-ChildItem sibling\*-x64-Setup.exe).FullName
+          Write-Host "beside erofs-win-driver $tag, $((Get-FileHash $setup).Hash)"
+          $check = '..\winfsp-fs-skeleton\scripts\side-by-side.ps1'
+          & $check -Action Add -Setup $setup -StillWorks ext4-win-driver, erofs-win-driver
+          & $check -Action Remove -Setup $setup -StillWorks ext4-win-driver
+          Copy-Item "$env:ProgramFiles\ext4-win-driver\ext4.exe" target\release\ext4.exe -Force
+
       - name: the host verifiers' ext4 runs with Git Bash path conversion off
         # The host verifiers run `target/release/ext4 ls IMAGE /` from Git
         # Bash, and Git Bash rewrites an argument that looks like a POSIX
@@ -237,12 +261,12 @@ jobs:
             --no-ship
 
       - name: every scenario with a recipe executed
-        # 35 of test-matrix.json's 37 scenarios have a recipe; the other
+        # 36 of test-matrix.json's 38 scenarios have a recipe; the other
         # two are markers for test infrastructure that does not exist yet
         # (event injection, an MSI runner), which the runner reports as
-        # ignored and tier.sh counts. A run that dispatched less than 35
+        # ignored and tier.sh counts. A run that dispatched less than 36
         # cannot pass, whatever its exit status.
-        run: bash ../rust-fs-core/scripts/test-floor.sh matrix 35
+        run: bash ../rust-fs-core/scripts/test-floor.sh matrix 36
 
       - name: upload matrix logs and diagnostics
         if: always()

@@ -208,6 +208,12 @@ jobs:
       # dependency change arrives cold and `cargo check` prints a Compiling
       # line per dependency into the budgeted tier — which is measured warm.
       # rust-fs-core#155 is the same fix in the other repositories.
+      # A value Windows tells drivers apart by, left over from a copy, passes
+      # every other test: it breaks only a PC that has both drivers. The
+      # family's values are recorded in the skeleton.
+      - name: no identity value is a sibling driver's
+        run: python3 ../winfsp-fs-skeleton/scripts/check-identity.py .
+
       - name: build before the tiers
         run: cargo build --locked --no-default-features --all-targets
 
