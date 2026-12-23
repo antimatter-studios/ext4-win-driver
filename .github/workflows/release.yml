@@ -108,8 +108,11 @@ jobs:
     permissions:
       contents: read
     env:
-      WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
+      # Only whether there is a token: a step's `if` cannot read secrets. The
+      # token itself is given to the two steps that use it, not to the job.
+      HAS_WINGET_TOKEN: ${{ secrets.WINGET_TOKEN != '' }}
     steps:
+      - uses: actions/checkout@v4
       # THE FORK OUTLIVES THE TOKEN. wingetcreate submits from the token
       # user's `winget-pkgs` fork, and refuses once that fork has fallen
       # behind `microsoft/winget-pkgs` — the v0.3.0 run failed with
@@ -117,7 +120,7 @@ jobs:
       # commits". Syncing it here first is what makes the next tag submit
       # itself without anyone opening GitHub to press "Sync fork".
       - name: sync the winget-pkgs fork
-        if: env.WINGET_TOKEN != ''
+        if: env.HAS_WINGET_TOKEN == 'true'
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.WINGET_TOKEN }}
@@ -134,17 +137,12 @@ jobs:
             Write-Host "::warning::$me/winget-pkgs could not be synced; wingetcreate will try the same sync and report it"
           }
 
+      # wingetcreate runs holding the token, so the script checks the newest
+      # one against the SHA-256 its publisher's release lists before it runs,
+      # and retries the downloads (tests/verified_wingetcreate.rs).
       - name: submit, or say why not
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          if (-not $env:WINGET_TOKEN) {
-            Write-Host "::notice::WINGET_TOKEN is not configured, so this version is not submitted to winget. A token that can push to the winget-pkgs fork, saved as the WINGET_TOKEN secret, makes every later release submit itself."
-            exit 0
-          }
-          $version = '${{ github.ref_name }}'.TrimStart('v')
-          $base = "https://github.com/${{ github.repository }}/releases/download/v$version"
-          Invoke-WebRequest https://aka.ms/wingetcreate/latest -OutFile wingetcreate.exe
-          .\wingetcreate.exe update AntimatterStudios.ext4-win-driver --version $version `
-            --urls "$base/ext4-win-driver-$version-x64-Setup.exe|x64" "$base/ext4-win-driver-$version-arm64-Setup.exe|arm64" `
-            --submit --token $env:WINGET_TOKEN
+        shell: bash
+        env:
+          WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
+          GITHUB_API_TOKEN: ${{ github.token }}
+        run: bash scripts/submit-winget.sh "$GITHUB_REF_NAME"
