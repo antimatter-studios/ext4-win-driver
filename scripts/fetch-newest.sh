@@ -2,7 +2,7 @@
 #
 # fetch-newest.sh -- the newest release of a tool, verified, kept and recorded.
 #
-#   fetch-newest.sh KEPT_DIR llvm-mingw|llvm|winfsp [ARCH]
+#   fetch-newest.sh KEPT_DIR llvm-mingw|llvm|winfsp|erofs-win-driver [ARCH]
 #
 # Leaves the file in KEPT_DIR, and beside it TOOL.record: one line holding its
 # version, name, URL and SHA-256, separated by tabs, written only once the file
@@ -11,8 +11,8 @@
 #
 # Verified means the SHA-256 GitHub publishes for the release's file and, for
 # LLVM, the build attestation its release notes ask to be checked, which only
-# llvm-project's own workflows can sign. LLVM-MinGW and WinFsp publish no
-# attestation; build.ps1 checks WinFsp's Authenticode signature.
+# llvm-project's own workflows can sign. The others are held to their SHA-256
+# alone here; build.ps1 checks WinFsp's Authenticode signature.
 #
 # When the release API or the release host is down, the last recorded file is
 # used once it passes its recorded SHA-256 again, with a warning that names it.

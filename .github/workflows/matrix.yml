@@ -184,23 +184,43 @@ jobs:
         env:
           INSTALLER: ${{ inputs.installer }}
 
+      # THE SIBLING'S INSTALLER, verified and kept (#84). These three also run
+      # on main, where nothing is installed: a cache saved by a tag's run is
+      # read by that tag alone, and one saved on main by every run, so this is
+      # what leaves a release a copy to use when the release host is down.
+      - name: resolve erofs-win-driver's newest release
+        id: newest-sibling
+        if: inputs.installer != '' || github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/newest-key.sh erofs-win-driver
+
+      - name: keep its verified installer for when the release host is down
+        if: inputs.installer != '' || github.ref == 'refs/heads/main'
+        uses: actions/cache@v4
+        with:
+          path: tmp/kept-sibling
+          key: newest-sibling-${{ steps.newest-sibling.outputs.key }}
+          restore-keys: newest-sibling-
+
+      - name: fetch its installer
+        if: inputs.installer != '' || github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/fetch-newest.sh tmp/kept-sibling erofs-win-driver
+
       # TWO DRIVERS ON ONE PC. A sibling's newest published installer goes on
       # beside this one and comes off again, and the matrix below then mounts
       # with what is left.
       - name: erofs-win-driver installs beside it, and leaves without taking it along
         if: inputs.installer != ''
         shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $repo = 'antimatter-studios/erofs-win-driver'
-          $tag = gh release list --repo $repo --limit 1 --json tagName --jq '.[0].tagName'
-          if (-not $tag) { throw "$repo has no release" }
-          gh release download $tag --repo $repo --pattern '*-x64-Setup.exe' --dir sibling
-          if ($LASTEXITCODE -ne 0) { throw "could not download $repo $tag" }
-          $setup = (Get-ChildItem sibling\*-x64-Setup.exe).FullName
-          Write-Host "beside erofs-win-driver $tag, $((Get-FileHash $setup).Hash)"
+          # What fetch-newest.sh verified: version, name, URL and SHA-256.
+          $version, $name, $null, $sha256 = (Get-Content tmp\kept-sibling\erofs-win-driver.record).Split("`t")
+          $setup = (Get-Item "tmp\kept-sibling\$name").FullName
+          Write-Host "beside erofs-win-driver $version, $sha256"
           $check = '..\winfsp-fs-skeleton\scripts\side-by-side.ps1'
           & $check -Action Add -Setup $setup -StillWorks ext4-win-driver, erofs-win-driver
           & $check -Action Remove -Setup $setup -StillWorks ext4-win-driver

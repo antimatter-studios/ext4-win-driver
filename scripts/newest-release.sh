@@ -4,20 +4,23 @@
 #
 #   newest-release.sh llvm-mingw|llvm x86_64|aarch64
 #   newest-release.sh winfsp
+#   newest-release.sh erofs-win-driver
 #
 # Prints VERSION, NAME, URL and SHA256, separated by tabs. NAME is what the file
 # is kept as: the release's own, but LLVM- for LLVM's clang+llvm-, whose `+` is
 # %2B in the URL. The newest is the
 # highest version, not the last published, among the full releases that have
 # the file: LLVM's Windows builds arrive one architecture at a time, and
-# 23.1.8 still had no x86_64 one a week after its release (#71).
+# 23.1.8 still had no x86_64 one a week after its release (#71). A sibling
+# driver's prereleases count too: it has published nothing else (#84).
 #
 # Exits 3 when the release API cannot be reached, so that a caller may use a
 # copy it verified earlier, and 1 when it answers with nothing that can be
 # verified, which no kept copy excuses.
 set -euo pipefail
 
-usage() { echo "usage: newest-release.sh llvm-mingw|llvm x86_64|aarch64 | winfsp" >&2; exit 2; }
+usage() { echo "usage: newest-release.sh llvm-mingw|llvm x86_64|aarch64 | winfsp | erofs-win-driver" >&2; exit 2; }
+skip=".draft or .prerelease"
 case "${1:-} ${2:-}" in
     "llvm-mingw x86_64" | "llvm-mingw aarch64")
         repo=mstorsjo/llvm-mingw
@@ -29,11 +32,15 @@ case "${1:-} ${2:-}" in
     "winfsp ")
         repo=winfsp/winfsp
         file="^winfsp-(?<v>[0-9.]+)[.]msi\$" ;;
+    "erofs-win-driver ")
+        repo=antimatter-studios/erofs-win-driver
+        skip=.draft
+        file="^erofs-win-driver-(?<v>[0-9.]+)-x64-Setup[.]exe\$" ;;
     *) usage ;;
 esac
 
 # gh carries its own jq, and its token keeps CI clear of the anonymous limit.
-filter='[.[] | select((.draft or .prerelease) | not) | .assets[]
+filter='[.[] | select(('"$skip"') | not) | .assets[]
     | . as $a | (.name | capture("'"$file"'")) as $m
     | {v: $m.v, name: ($a.name | sub("^clang[+]llvm-"; "LLVM-")), url: $a.browser_download_url, digest: ($a.digest // "none")}]
     | sort_by(.v | split(".") | map(tonumber)) | last // empty
