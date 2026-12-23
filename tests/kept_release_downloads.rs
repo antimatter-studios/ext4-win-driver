@@ -396,7 +396,7 @@ fn the_siblings_installer_survives_a_504_once_a_copy_is_kept() {
     let dir = sandbox("sibling");
     let fetch = |served| run(&dir, &command[0], &args, served);
     let copy = dir
-        .join(&args[0])
+        .join(args[0])
         .join(format!("{SIBLING}-0.9.0-x64-Setup.exe"));
     publish_sibling(&dir, &["0.9.0"]);
 
