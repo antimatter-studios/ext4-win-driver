@@ -246,6 +246,15 @@ a fragment until it ships and a line of `CHANGELOG.md` after, never both.
 
 The WinFsp matrix (`matrix.yml`, `test-matrix.json`) mounts images that Linux's `mkfs.ext4` built and checks what the driver reads and writes against them; `matrix-schema` keeps the matrix file honest.
 
-`main` merges through a merge queue, and `ci-ok` is the one required check: it
-needs every other job in `ci.yml` and accepts a skipped one only when the
-change was documentation alone (rust-fs-core's `scripts/code-changed.sh`).
+`main` merges through a merge queue. `.github-guard` declares what has to pass
+first, and branch protection holds `main` to these required checks:
+
+- `check (ubuntu-latest, no Windows features)`
+- `check (macos-latest, no Windows features)`
+- `check (windows, mount + service)`
+
+`ci-ok` is not one of them. It needs every other job in `ci.yml` and accepts a
+skipped one only when the change was documentation alone (rust-fs-core's
+`scripts/code-changed.sh`), so it is the check to read before merging: `changes`,
+`matrix schema` and the WinFsp matrix can be red while all three required checks
+pass. `tests/required_checks.rs` holds this list to `.github-guard`.
