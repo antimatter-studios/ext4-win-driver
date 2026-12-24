@@ -358,8 +358,8 @@ enum Cmd {
     /// `watch`, but mounts are launched through WinFsp.Launcher's
     /// `launchctl-<arch>.exe` so they appear in the active console
     /// session instead of session 0. Intended to be invoked by the
-    /// SCM, not run interactively. Windows-only; non-Windows builds
-    /// print a hint and exit.
+    /// SCM, not run interactively. Windows-only; a build without the
+    /// `service` feature returns an error.
     #[cfg(windows)]
     Service,
 }

@@ -177,6 +177,11 @@ jobs:
         # restating them.
         run: chore siblings
 
+      - name: the skeleton pin is merged or released
+        # A commit of an unmerged pull request builds until its branch moves,
+        # and then nothing keeps it.
+        run: bash scripts/check-skeleton-pin.sh
+
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
         with:
