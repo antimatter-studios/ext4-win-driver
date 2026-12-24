@@ -281,6 +281,11 @@ fn ways_around(text: &str) -> Vec<String> {
         if line.contains("/releases/download/") && !line.contains("${{ github.repository }}") {
             found.push(line.trim().to_string());
         }
+        // gh downloads with no checksum, no retry and no kept copy (#84).
+        let words: Vec<&str> = line.split_whitespace().collect();
+        if words.windows(3).any(|w| w == ["gh", "release", "download"]) {
+            found.push(line.trim().to_string());
+        }
     }
     // The LLVM action downloads with no checksum and no fallback unless it is
     // told the files are already there.
@@ -298,7 +303,9 @@ fn a_way_around_the_kept_copies_is_recognised() {
     let own = "$base = \"https://github.com/${{ github.repository }}/releases/download/v1\"";
     let action = format!("- name: x\n  uses: {LLVM_ACTION}@v2\n  with:\n    version: '18.1'");
     let cached = format!("{action}\n    cached: 'true'");
+    let gh = "gh release download $tag --repo $repo --pattern '*-x64-Setup.exe' --dir sibling";
     assert_eq!(ways_around(raw).len(), 1);
+    assert_eq!(ways_around(gh).len(), 1);
     assert_eq!(ways_around(own).len(), 0);
     assert_eq!(ways_around(&action).len(), 1);
     assert_eq!(ways_around(&cached).len(), 0);
@@ -330,6 +337,127 @@ fn no_workflow_goes_around_the_kept_copies() {
         around.join("\n")
     );
     assert!(fetches > 0, "no workflow runs {FETCH}");
+}
+
+const MATRIX: &str = ".github/workflows/matrix.yml";
+const SIBLING: &str = "erofs-win-driver";
+
+/// matrix.yml's steps, comments dropped.
+fn matrix_steps() -> Vec<String> {
+    let (_, text) = workflow_files()
+        .into_iter()
+        .find(|(path, _)| path.ends_with("matrix.yml"))
+        .expect("matrix.yml");
+    text.split("\n      - ").map(str::to_string).collect()
+}
+
+/// Where among `steps` the sibling's installer is fetched, and the script and
+/// arguments that fetch it, as the workflow writes them.
+fn sibling_fetch(steps: &[String]) -> (usize, Vec<String>) {
+    steps
+        .iter()
+        .enumerate()
+        .find_map(|(at, step)| {
+            let line = step
+                .lines()
+                .find(|l| l.contains("bash scripts/fetch-") && l.contains(SIBLING))?;
+            let (_, command) = line.split_once("bash ")?;
+            Some((at, command.split_whitespace().map(str::to_string).collect()))
+        })
+        .unwrap_or_else(|| {
+            panic!("{MATRIX} does not fetch {SIBLING}'s installer through a scripts/fetch- script")
+        })
+}
+
+/// The sibling's releases: prereleases, as every one it has published is.
+fn publish_sibling(dir: &Path, versions: &[&str]) {
+    let releases = versions
+        .iter()
+        .map(|v| {
+            let assets = ["arm64-Setup.exe", "x64.msi", "x64-Setup.exe"]
+                .map(|end| {
+                    format!(
+                        r#"{{"name":"{SIBLING}-{v}-{end}","digest":"sha256:{SHA256}","browser_download_url":"https://github.com/o/r/releases/download/v{v}/{SIBLING}-{v}-{end}"}}"#
+                    )
+                })
+                .join(",");
+            format!(r#"{{"draft":false,"prerelease":true,"assets":[{assets}]}}"#)
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    fs::write(dir.join("releases.json"), format!("[{releases}]")).expect("write the releases");
+}
+
+/// Runs the command matrix.yml runs, so the step's own download is tested.
+#[test]
+fn the_siblings_installer_survives_a_504_once_a_copy_is_kept() {
+    let (_, command) = sibling_fetch(&matrix_steps());
+    let args: Vec<&str> = command[1..].iter().map(String::as_str).collect();
+    let dir = sandbox("sibling");
+    let fetch = |served| run(&dir, &command[0], &args, served);
+    let copy = dir
+        .join(args[0])
+        .join(format!("{SIBLING}-0.9.0-x64-Setup.exe"));
+    publish_sibling(&dir, &["0.9.0"]);
+
+    let nothing_kept = fetch(None);
+    assert!(!nothing_kept.status.success(), "{nothing_kept:?}");
+    let tampered = fetch(Some("the tampered bytes!\n"));
+    assert!(!tampered.status.success(), "{tampered:?}");
+    assert!(!copy.exists(), "a refused installer is left to be run");
+
+    let healthy = fetch(Some(PUBLISHED));
+    assert!(healthy.status.success(), "a healthy download: {healthy:?}");
+    let log = String::from_utf8_lossy(&healthy.stdout).into_owned();
+    assert!(
+        log.lines()
+            .any(|l| l.contains("0.9.0") && l.contains(SHA256)),
+        "the log does not name the version and its SHA-256: {log}"
+    );
+
+    // The host answers 504: for the version kept, then for a newer one.
+    for versions in [&["0.9.0"][..], &["0.9.0", "0.10.0"]] {
+        publish_sibling(&dir, versions);
+        let outage = fetch(None);
+        assert!(outage.status.success(), "{versions:?}: {outage:?}");
+        assert_eq!(
+            fs::read_to_string(&copy).ok().as_deref(),
+            Some(PUBLISHED),
+            "{versions:?}"
+        );
+    }
+
+    fs::write(&copy, "tampered").expect("tamper with the kept copy");
+    let refused = fetch(None);
+    assert!(!refused.status.success(), "a tampered copy: {refused:?}");
+}
+
+/// A cache saved by a tag's run is read by that tag alone, and one saved on
+/// main by every run. Only a release runs the installer, so the copy has to be
+/// kept on main or no release would ever find one.
+#[test]
+fn the_siblings_installer_is_kept_where_a_release_finds_it() {
+    let steps = matrix_steps();
+    let (at, command) = sibling_fetch(&steps);
+    let path = format!("path: {}", command[1]);
+    let cache = steps[..at]
+        .iter()
+        .find(|s| s.contains("uses: actions/cache@") && s.lines().any(|l| l.trim() == path))
+        .unwrap_or_else(|| panic!("{MATRIX}: no cache of {} before the fetch", command[1]));
+    assert!(cache.contains(".outputs.key }}"), "{cache}");
+    assert!(cache.contains("restore-keys:"), "{cache}");
+    for step in [cache, &steps[at]] {
+        let when = step
+            .lines()
+            .find_map(|l| l.trim().strip_prefix("if: "))
+            .unwrap_or("true");
+        assert!(
+            when == "true"
+                || when.contains("inputs.installer != ''")
+                    && when.contains("|| github.ref == 'refs/heads/main'"),
+            "{MATRIX}: this runs only when `{when}`, so no release finds a copy"
+        );
+    }
 }
 
 /// What a workflow does to get chore some other way, comments ignored.
