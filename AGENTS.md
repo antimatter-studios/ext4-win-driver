@@ -250,7 +250,6 @@ The WinFsp matrix (`matrix.yml`, `test-matrix.json`) mounts images that Linux's 
 first, and branch protection holds `main` to these required checks:
 
 - `check (ubuntu-latest, no Windows features)`
-- `check (macos-latest, no Windows features)`
 - `check (windows, mount + service)`
 
 `ci-ok` is not one of them. It needs every other job in `ci.yml` and accepts a

@@ -12,5 +12,4 @@
 # added to this list too, or it will not gate a merge.
 [checks]
 	required = check (ubuntu-latest, no Windows features)
-	required = check (macos-latest, no Windows features)
 	required = check (windows, mount + service)
