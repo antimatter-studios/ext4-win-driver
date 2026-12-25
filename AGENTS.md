@@ -251,9 +251,14 @@ first, and branch protection holds `main` to these required checks:
 
 - `check (ubuntu-latest, no Windows features)`
 - `check (windows, mount + service)`
+- `ci-ok`
 
-`ci-ok` is not one of them. It needs every other job in `ci.yml` and accepts a
-skipped one only when the change was documentation alone (rust-fs-core's
-`scripts/code-changed.sh`), so it is the check to read before merging: `changes`,
-`matrix schema` and the WinFsp matrix can be red while all three required checks
-pass. `tests/required_checks.rs` holds this list to `.github-guard`.
+`ci-ok` is the aggregate over every job in `ci.yml`: a failed, cancelled or
+skipped required leg fails it, and it accepts a skipped code-only leg only when
+the change was documentation alone (rust-fs-core's `scripts/code-changed.sh`).
+A draft pull request without the `run-pipeline:true` label runs no pipeline
+job; `run-pipeline` decides once, every pipeline job skips, and `ci-ok` fails
+naming the label, so a draft run never reads as a skipped (passing) required
+check. The label runs a draft's whole pipeline; marking it ready runs
+everything. `tests/required_checks.rs` holds this list to `.github-guard`, and
+`tests/run_pipeline_gate.rs` holds the gate and its verdict to that rule.

@@ -9,7 +9,10 @@
 # These are the three check runs .github/workflows/ci.yml produces on a pull
 # request. Declared rather than left to discovery so the gate is reviewed here
 # instead of guessed from recent runs: a job added, renamed or split has to be
-# added to this list too, or it will not gate a merge.
+# added to this list too, or it will not gate a merge. `ci-ok` aggregates every
+# job in ci.yml, so the pipeline's other jobs gate a merge through it while the
+# two `check (...)` contexts still report under their own names.
 [checks]
 	required = check (ubuntu-latest, no Windows features)
 	required = check (windows, mount + service)
+	required = ci-ok

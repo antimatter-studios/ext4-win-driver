@@ -56,5 +56,9 @@ clippy            3    250
 # (https://github.com/antimatter-studios/ext4-win-driver/actions/runs/51121692321/job/157868734096
 # and run 51129379927, job macos-latest). 196 is 147 plus a third; the byte
 # limit already fits and stays.
-test            196   8950
+# BYTE LIMIT MOVED ON 2026-12-25, from 8950: the required-check and
+# run-pipeline guards (#82) add 6 test lines and 471 bytes; the tier passed
+# all tests and printed 9421 bytes (lines unchanged, under 196) on run
+# 51720444027 job 159885647370. 12,600 is that measurement plus a third.
+test            196   12600
 matrix          660  39900
