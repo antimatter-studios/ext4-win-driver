@@ -26,6 +26,10 @@ on:
   # `branches: [main]` a PR stacked on another branch got no run at all,
   # and a PR with no checks has no failing checks.
   pull_request:
+    # Every draft transition re-decides whether the run does the work:
+    # default types omit ready_for_review, converted_to_draft and label
+    # changes, so a draft promoted or labelled would otherwise not re-run.
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft, labeled, unlabeled]
   # The merge queue's run: main plus the queued pull requests, the run that
   # decides whether they land. The queue reads the required checks
   # only from a workflow that triggers here.
@@ -52,6 +56,34 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # THE RUN-PIPELINE GATE (#82; family owner decision of 2026-12-17 on
+  # go-networkfs#172 and #174). One job decides once whether this run does
+  # the pipeline's work, and every other job reads that answer. It says false
+  # only for a pull request that is a draft without the label
+  # `run-pipeline:true`; then the pipeline jobs skip, and ci-ok FAILS naming
+  # the label, because a skipped required check reads to GitHub as passing.
+  # The label runs a draft's whole pipeline; marking it ready runs
+  # everything. tests/run_pipeline_gate.rs holds the gate and its verdict.
+  run-pipeline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    outputs:
+      run: ${{ steps.decide.outputs.run }}
+    steps:
+      - id: decide
+        env:
+          EVENT: ${{ github.event_name }}
+          DRAFT: ${{ github.event.pull_request.draft }}
+          LABELLED: ${{ contains(github.event.pull_request.labels.*.name, 'run-pipeline:true') }}
+        run: |
+          # Default: run. Only a draft without the label is held back.
+          run=true
+          if [ "$EVENT" = pull_request ] && [ "$DRAFT" = true ] && [ "$LABELLED" != true ]; then
+            run=false
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+          echo "run-pipeline=$run (event=$EVENT draft=$DRAFT label=$LABELLED)" >> "$GITHUB_STEP_SUMMARY"
+
   # Does this change need the full pipeline? rust-fs-core's
   # scripts/code-changed.sh reads the change's paths and says false only when
   # every one is documentation. The change is the pull request's diff, the
@@ -62,6 +94,8 @@ jobs:
   # when, it is false.
   changes:
     name: changes (does this need the full pipeline?)
+    needs: run-pipeline
+    if: needs.run-pipeline.outputs.run == 'true'
     runs-on: ubuntu-latest
     outputs:
       code: ${{ steps.c.outputs.code }}
@@ -124,6 +158,8 @@ jobs:
   # schemas at the pinned HARNESS_REF, through the harness's own validator.
   matrix-schema:
     name: matrix schema
+    needs: run-pipeline
+    if: needs.run-pipeline.outputs.run == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -154,6 +190,8 @@ jobs:
   # even starts.
   portable:
     name: check (${{ matrix.os }}, no Windows features)
+    needs: run-pipeline
+    if: needs.run-pipeline.outputs.run == 'true'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -232,8 +270,8 @@ jobs:
   # worth its runtime.
   windows:
     name: check (windows, mount + service)
-    needs: changes
-    if: needs.changes.outputs.code == 'true'
+    needs: [run-pipeline, changes]
+    if: needs.run-pipeline.outputs.run == 'true' && needs.changes.outputs.code == 'true'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -275,19 +313,21 @@ jobs:
   # development build of this commit.
   matrix:
     name: matrix
-    needs: changes
-    if: needs.changes.outputs.code == 'true'
+    needs: [run-pipeline, changes]
+    if: needs.run-pipeline.outputs.run == 'true' && needs.changes.outputs.code == 'true'
     uses: ./.github/workflows/matrix.yml
 
-  # EVERY JOB ABOVE IN ONE ANSWER, and not a required check: .github-guard and
-  # branch protection name the three `check (...)` jobs instead, so a red
-  # changes, matrix-schema or matrix job shows here and does not block a
-  # merge. It accepts a skipped job only when the change was documentation
-  # alone. tests/required_checks.rs holds this comment to .github-guard.
+  # EVERY JOB ABOVE IN ONE ANSWER, and a required check: .github-guard and
+  # branch protection require `ci-ok` beside the two `check (...)` jobs, so a
+  # red changes, matrix-schema or matrix job fails it and blocks a merge. It
+  # accepts a skipped job only when the change was documentation alone. A run
+  # whose pipeline did not run (a draft without `run-pipeline:true`) fails it,
+  # naming the label, never skips it. tests/required_checks.rs holds this
+  # comment to .github-guard.
   ci-ok:
     name: ci-ok
     if: always()
-    needs: [changes, matrix-schema, portable, windows, matrix]
+    needs: [run-pipeline, changes, matrix-schema, portable, windows, matrix]
     runs-on: ubuntu-latest
     steps:
       - name: every gating job must have concluded success
@@ -296,8 +336,15 @@ jobs:
           # false only for a change to documentation alone: then, and only
           # then, a skipped job is not a failed one.
           CODE: ${{ needs.changes.outputs.code }}
+          # false means the pipeline did not run (a draft without the label),
+          # and that is a failure, never a skip.
+          RUN: ${{ needs.run-pipeline.outputs.run }}
         run: |
           set -euo pipefail
+          if [ "$RUN" != true ]; then
+            echo "::error::the pipeline did not run (a draft without the run-pipeline:true label); add the label to run it, or mark the pull request ready for review"
+            exit 1
+          fi
           echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
           echo "code changed: $CODE"
           bad="$(echo "$NEEDS" | jq -r --arg code "$CODE" '[to_entries[] | select(.value.result != "success" and ($code != "false" or .value.result != "skipped")) | .key] | join(", ")')"
