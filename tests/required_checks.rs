@@ -62,6 +62,15 @@ fn the_agent_guide_lists_the_checks_github_guard_requires() {
 }
 
 #[test]
+fn ci_ok_is_a_required_check_on_main() {
+    assert!(
+        declared().contains("ci-ok"),
+        ".github-guard does not require ci-ok; the owner's ruling on #82 requires \
+         every pipeline that runs to gate through ci-ok"
+    );
+}
+
+#[test]
 fn the_ci_ok_comment_says_whether_ci_ok_is_required() {
     let ci = read(".github/workflows/ci.yml");
     let (before, _) = ci
