@@ -23,6 +23,28 @@ use crate::MountArgs;
 use winfsp_fs_skeleton::device::{BlockSource, FileSource};
 use winfsp_fs_skeleton::partition;
 
+/// WinFsp DLL name for a Rust target architecture. The DLL ships under
+/// `<InstallDir>\bin` alongside the platform-specific `launchctl`.
+#[cfg_attr(not(all(windows, feature = "mount")), allow(dead_code))]
+fn winfsp_dll_name_for_arch(arch: &str) -> Option<&'static str> {
+    match arch {
+        "x86_64" => Some("winfsp-x64.dll"),
+        "x86" => Some("winfsp-x86.dll"),
+        "aarch64" => Some("winfsp-a64.dll"),
+        _ => None,
+    }
+}
+
+/// Full path to the WinFsp DLL inside a registry-provided `InstallDir`.
+/// Loading by this path (rather than the bare DLL name) keeps the loader
+/// from searching the application directory, the current directory or
+/// `PATH` in a process that runs as SYSTEM.
+#[cfg_attr(not(all(windows, feature = "mount")), allow(dead_code))]
+fn winfsp_dll_path(install_dir: &Path, arch: &str) -> Option<std::path::PathBuf> {
+    let name = winfsp_dll_name_for_arch(arch)?;
+    Some(install_dir.join("bin").join(name))
+}
+
 /// The region of the image a mount reads: the whole device, or one
 /// partition slice of it.
 ///
@@ -694,6 +716,8 @@ mod winfsp_adapter {
     use anyhow::{anyhow, Context, Result};
     use fs_ext4::capi::*;
     use std::ffi::{c_void, CString};
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::PathBuf;
     use std::sync::Mutex;
     use widestring::U16CStr;
     use windows::Win32::Foundation::{
@@ -1703,11 +1727,113 @@ mod winfsp_adapter {
         }
     }
 
+    fn wide_z(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    fn read_winfsp_install_dir(subkey: &str) -> Option<PathBuf> {
+        use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+        use windows_sys::Win32::System::Registry::{
+            RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ,
+        };
+
+        let subkey_w = wide_z(subkey);
+        let value_w = wide_z("InstallDir");
+        let mut ty: u32 = 0;
+        let mut size: u32 = 0;
+        let status = unsafe {
+            RegGetValueW(
+                HKEY_LOCAL_MACHINE,
+                subkey_w.as_ptr(),
+                value_w.as_ptr(),
+                RRF_RT_REG_SZ,
+                &mut ty,
+                std::ptr::null_mut(),
+                &mut size,
+            )
+        };
+        if status != ERROR_SUCCESS || size == 0 {
+            return None;
+        }
+        let mut buf: Vec<u16> = vec![0u16; (size as usize + 1) / 2];
+        let status = unsafe {
+            RegGetValueW(
+                HKEY_LOCAL_MACHINE,
+                subkey_w.as_ptr(),
+                value_w.as_ptr(),
+                RRF_RT_REG_SZ,
+                &mut ty,
+                buf.as_mut_ptr().cast(),
+                &mut size,
+            )
+        };
+        if status != ERROR_SUCCESS {
+            return None;
+        }
+        while buf.last() == Some(&0) {
+            buf.pop();
+        }
+        if buf.is_empty() {
+            return None;
+        }
+        Some(PathBuf::from(String::from_utf16_lossy(&buf)))
+    }
+
+    /// Load the WinFsp DLL by full path from the registry-installed
+    /// location before `winfsp_init()`. `winfsp_init()` then resolves its
+    /// bare-name LoadLibraryW to the already-loaded module, so a writable
+    /// `PATH` directory cannot inject a DLL into the SYSTEM mount process.
+    fn preload_winfsp_dll() -> Result<()> {
+        use windows_sys::Win32::System::LibraryLoader::{
+            LoadLibraryExW, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32,
+        };
+
+        let install_dir = ["SOFTWARE\\WOW6432Node\\WinFsp", "SOFTWARE\\WinFsp"]
+            .into_iter()
+            .find_map(read_winfsp_install_dir)
+            .ok_or_else(|| {
+                anyhow!(
+                    "WinFsp InstallDir not found in HKLM\\SOFTWARE\\WOW6432Node\\WinFsp \
+                     or HKLM\\SOFTWARE\\WinFsp"
+                )
+            })?;
+        let arch = std::env::consts::ARCH;
+        let dll_path = super::winfsp_dll_path(&install_dir, arch)
+            .ok_or_else(|| anyhow!("unsupported architecture {arch} for WinFsp"))?;
+        if !dll_path.is_file() {
+            return Err(anyhow!(
+                "WinFsp DLL not found at {} (InstallDir from registry)",
+                dll_path.display()
+            ));
+        }
+        let wide: Vec<u16> = dll_path
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let module = unsafe {
+            LoadLibraryExW(
+                wide.as_ptr(),
+                std::ptr::null_mut(),
+                LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32,
+            )
+        };
+        if module.is_null() {
+            return Err(anyhow!(
+                "LoadLibraryExW({}) failed: {}",
+                dll_path.display(),
+                std::io::Error::last_os_error()
+            ));
+        }
+        Ok(())
+    }
+
     /// Mount the given ext4 source on a Windows mount point.
     ///
     /// `mount_point` accepts a drive letter (`X:`) or a path to an empty
     /// directory. Blocks until the user presses Ctrl-C, then unmounts.
     pub fn run(mount: Mount, mount_point: &str) -> Result<()> {
+        preload_winfsp_dll()?;
         let _init = winfsp::winfsp_init().context("WinFsp not installed?")?;
         let writable = mount.writable;
 

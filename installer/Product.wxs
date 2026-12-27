@@ -145,8 +145,10 @@
            %3 -> 1-indexed partition number, or "0" for whole-disk
          JobControl=1 -> kill the helper if launcher dies.
          Credentials=0 -> no per-call auth handshake (FS doesn't need creds).
-         Security DACL D:P(A;;RPWPLC;;;WD) -> Everyone can Start/Stop/List.
-           Mirrors sshfs-win and rclone's defaults; fine for a mount helper.
+         Security DACL D:P(A;;RPWPLC;;;SY)(A;;RPWPLC;;;BA) -> only SYSTEM
+           and Administrators can Start/Stop/List the launcher class. The
+           watcher service runs as SYSTEM and the right-click verb runs
+           ext4.exe directly as the signed-in user, not through the launcher.
 
          The Burn bundle (Bundle.wxs) chains the WinFsp MSI ahead of this one,
          so the WinFsp.Launcher service is up by the time these registry
@@ -178,7 +180,7 @@
           <RegistryValue
               Type="string"
               Name="CommandLine"
-              Value="mount %2 --drive %1 --part %3" />
+              Value="mount %2 --drive %1 --part %3 --ro" />
           <RegistryValue
               Type="string"
               Name="WorkDirectory"
@@ -194,7 +196,7 @@
           <RegistryValue
               Type="string"
               Name="Security"
-              Value="D:P(A;;RPWPLC;;;WD)" />
+              Value="D:P(A;;RPWPLC;;;SY)(A;;RPWPLC;;;BA)" />
         </RegistryKey>
       </Component>
 

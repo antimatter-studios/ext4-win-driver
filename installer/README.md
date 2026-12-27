@@ -96,6 +96,13 @@ running a newer WinFsp don't get downgraded.
 - Installs `ext4.exe`, `Mount-Ext4.ps1`, and `LICENSE.txt` into
   `%ProgramFiles%\ext4-win-driver\`.
 - Appends the install dir to the **system** `PATH`.
+- Registers the `ext4-mount` WinFsp.Launcher class with a DACL that
+  allows only SYSTEM and Administrators to start, stop or list mounts,
+  and auto-mounts **read-only** by default (`--ro` in the CommandLine).
+  Linux ownership and permissions are not applied; every local Windows
+  user who can see a drive can read every file on it. The right-click
+  verb runs `ext4.exe` directly as the signed-in user and does not use
+  the launcher class.
 - Adds Explorer right-click "Mount as ext4" on `.img` files (via
   `HKCR\SystemFileAssociations\.img\shell\MountAsExt4` — non-destructive;
   the built-in Disk Management "Mount" verb keeps working for VHD/ISO).

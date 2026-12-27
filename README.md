@@ -49,7 +49,7 @@ Shipped in [v0.1.0](https://github.com/antimatter-studios/ext4-win-driver/releas
       advanced-format drives
 - [x] **WinFsp read-only mount** -- verified on Windows 11 ARM64 with
       both VHD smoke tests and a real Raspberry Pi SD card
-- [x] **WinFsp read-write mount** (default; `--ro` for read-only) --
+- [x] **WinFsp read-write mount** (manual-mount default; auto-mount is read-only) --
       create/pwrite/truncate/rename/unlink/rmdir/mkdir/utimens wired
       through the C ABI. Streaming positional writes land in fs-ext4
       via `pwrite`, so large-file workloads no longer round-trip the
@@ -123,14 +123,15 @@ Then browse `X:` in Explorer, or `Get-ChildItem X:\`, etc. Ctrl-C to unmount.
 
 ### Toggling read-only / read-write
 
-The default for every mount path is **read-write**. Pass `--ro` per-mount,
-or use one of the system-wide knobs below:
+Manual mounts (`ext4 mount` and the right-click verb) are **read-write** by
+default; pass `--ro` per-mount. The auto-mount service is **read-only** by
+default. Use one of the system-wide knobs below to change either:
 
 - **Auto-mount service.** The WinFsp.Launcher CommandLine for the
   `ext4-mount` service-class lives at
   `HKLM\SOFTWARE\WOW6432Node\WinFsp\Services\ext4-mount\CommandLine`
-  (32-bit registry view). Default: `mount %2 --drive %1 --part %3`.
-  Append ` --ro` there to force every auto-mount read-only.
+  (32-bit registry view). Default: `mount %2 --drive %1 --part %3 --ro`
+  (read-only). Remove ` --ro` there to make every auto-mount read-write.
 - **Right-click verb.** The shortcut runs
   [`Mount-Ext4.ps1`](./installer/Mount-Ext4.ps1) which takes a
   `-ReadOnly` switch. Edit
@@ -142,6 +143,15 @@ or use one of the system-wide knobs below:
 
 The legacy `--rw` flag is still accepted (silently) so existing scripts
 and `harness.toml` configs that pre-date the flip don't break.
+
+### Linux permissions on Windows
+
+Linux ownership and permissions are not applied to a mounted drive.
+Every Windows user who can see the drive can read every file regardless
+of its Linux mode bits, including root-owned files such as `/etc/shadow`.
+On a read-write mount they can also change those files. Keep the default
+read-only auto-mount unless you trust every local Windows user with the
+mounted filesystem.
 
 Watch mode (foreground variant of the service, useful for dev / debugging):
 
