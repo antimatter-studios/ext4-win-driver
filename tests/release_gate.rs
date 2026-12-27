@@ -133,7 +133,14 @@ fn a_fork_sync_failure_warns_without_failing_the_winget_job() {
         .split("- name: submit, or say why not")
         .next()
         .unwrap();
-    let after_sync = sync
+    let script = sync
+        .split("run: |\n")
+        .nth(1)
+        .expect("the sync step runs no script")
+        .split("\n\n")
+        .next()
+        .unwrap();
+    let after_sync = script
         .split("gh repo sync")
         .nth(1)
         .expect("the sync step never runs gh repo sync");
