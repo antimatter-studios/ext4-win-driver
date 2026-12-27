@@ -10,6 +10,46 @@ pull request; a release gathers them into a section here.
 
 ## [Unreleased]
 
+## [0.3.2] — 2026-12-27
+
+### Added
+
+- **`ext4.exe` carries a Windows version resource, and the installers are Authenticode-signed when the signing secrets exist.** Microsoft's installer scan passed the v0.3.1 manifest and then blocked the installer: an unsigned, version-less executable that adds a service and chains a driver installer is the shape it distrusts. `build.rs` now embeds `FileVersion`, `ProductVersion`, `CompanyName`, `OriginalFilename` and the description on every Windows build. `build-installers.yml` signs `ext4.exe` before packaging and the MSI and Setup.exe after, with `signtool` and a `.pfx` from `SIGNING_CERTIFICATE_BASE64` / `SIGNING_CERTIFICATE_PASSWORD`. Without those secrets the signing step prints one notice and the build is simply unsigned; no release is failed for a signing identity nobody configured.
+
+- **A free SignPath Foundation route exists for the same signatures.** SignPath signs an OSS project from a GitHub Actions artifact with the foundation's own certificate, so there is no certificate to buy and no token on a runner. `build-installers.yml` uploads `ext4.exe` and then the two installers as artifacts, submits each to SignPath, waits for the signed result and puts it back; `signpath/ext4-exe.xml` and `signpath/installers.xml` are the artifact configurations to upload in the SignPath project. Every SignPath step is skipped until `SIGNPATH_API_TOKEN` and the project variables exist, so the build is unchanged for anyone without the account.
+
+### Changed
+
+- **The installer bundles the newest WinFsp release.** It is resolved when
+  the installer is built, and its checksum and signature are verified.
+
+### Fixed
+
+- **A corrupt GPT no longer overflows the partition parser.** An entry array
+  past the last addressable byte is an error naming its LBA, where a release
+  build could accept a table elsewhere on the disk.
+- **`ext4 service` fails in a build without the `service` feature.** It printed
+  a hint and exited 0 with nothing mounted.
+
+- **A mounted volume has its own serial number.** It is the first eight digits
+  of the ext4 UUID, as `vol X:` prints it. The mount gave none, so Windows had
+  nothing to tell two mounted volumes apart by.
+
+### Security
+
+- **The launcher mount class is restricted to SYSTEM and Administrators.**
+  The `ext4-mount` WinFsp.Launcher service DACL no longer grants Everyone
+  start, stop and list rights; the right-click verb still runs directly as
+  the signed-in user.
+- **WinFsp is loaded from its install directory by full path.** The mount
+  process reads `InstallDir` from the WinFsp registry key and loads the
+  architecture's DLL from `<InstallDir>\bin` before `winfsp_init()`, so a
+  writable `PATH` directory cannot supply a DLL to the SYSTEM service.
+- **Auto-mounted volumes are read-only by default.** The launcher
+  CommandLine passes `--ro`; manual mounts remain read-write unless `--ro`
+  is given. The README now states that Linux ownership and permissions are
+  not applied on Windows.
+
 ## [0.3.1] — 2026-12-12
 
 ### Added
@@ -267,7 +307,8 @@ pull request; a release gathers them into a section here.
 - Keep PowerShell scripts ASCII + CRLF for PS 5.1 parseability.
 - WiX 7 schema migration for MSI + Burn bundle.
 
-[Unreleased]: https://github.com/antimatter-studios/ext4-win-driver/compare/v0.3.1...HEAD
+[Unreleased]: https://github.com/antimatter-studios/ext4-win-driver/compare/v0.3.2...HEAD
+[0.3.2]: https://github.com/antimatter-studios/ext4-win-driver/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/antimatter-studios/ext4-win-driver/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/antimatter-studios/ext4-win-driver/compare/v0.2.4...v0.3.0
 [0.2.4]: https://github.com/antimatter-studios/ext4-win-driver/compare/v0.2.3...v0.2.4

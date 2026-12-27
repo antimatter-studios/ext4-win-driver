@@ -25,3 +25,5 @@ States:
 | Feature | State | Since | Tracking | Checked by |
 |---|---|---|---|---|
 | LUKS2 volumes, unlocked with a passphrase and mounted read-only | Experimental | 0.3.1 (#67) | | `tests/luks2_cli.rs` |
+| Signed installers, and `ext4.exe` with a Windows version resource | Supported | 0.3.2 | | `installer/verify-silent.ps1` |
+| The volume serial number is the volume's own, from its UUID | Supported | 0.3.2 (#72) | | `mount-volume-serial` in `test-matrix.json` |
