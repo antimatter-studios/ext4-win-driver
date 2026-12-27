@@ -117,3 +117,39 @@ fn winget_is_submitted_after_the_attach_and_only_with_a_token() {
         "the winget job does not use wingetcreate to submit the new version"
     );
 }
+
+#[test]
+fn a_fork_sync_failure_warns_without_failing_the_winget_job() {
+    // #93: `gh repo sync` leaves $LASTEXITCODE non-zero, and GitHub's pwsh
+    // wrapper exits with it even when the step only meant to warn, so the
+    // submit step was skipped. A failed sync is best-effort and must exit 0.
+    let release = read(".github/workflows/release.yml");
+    let winget = job(&release, "winget").expect("release.yml has no winget job");
+    let sync = winget
+        .split("- name: sync the winget-pkgs fork")
+        .nth(1)
+        .expect("the winget job has no fork sync step");
+    let sync = sync
+        .split("- name: submit, or say why not")
+        .next()
+        .unwrap();
+    let script = sync
+        .split("run: |\n")
+        .nth(1)
+        .expect("the sync step runs no script")
+        .split("\n\n")
+        .next()
+        .unwrap();
+    let after_sync = script
+        .split("gh repo sync")
+        .nth(1)
+        .expect("the sync step never runs gh repo sync");
+    assert!(
+        after_sync.trim_end().ends_with("exit 0"),
+        "the fork sync step can still end with gh repo sync's non-zero exit status"
+    );
+    assert!(
+        sync.contains("workflow scope"),
+        "the sync warning does not name the workflow scope a fork sync can lack"
+    );
+}

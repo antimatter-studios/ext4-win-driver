@@ -132,10 +132,20 @@ jobs:
             exit 0
           }
           Write-Host "syncing $me/winget-pkgs with microsoft/winget-pkgs (master)"
-          gh repo sync "$me/winget-pkgs" --source microsoft/winget-pkgs --branch master
-          if ($LASTEXITCODE -ne 0) {
-            Write-Host "::warning::$me/winget-pkgs could not be synced; wingetcreate will try the same sync and report it"
+          $sync = gh repo sync "$me/winget-pkgs" --source microsoft/winget-pkgs --branch master 2>&1 | Out-String
+          $status = $LASTEXITCODE
+          if ($sync.Trim()) { Write-Host $sync.TrimEnd() }
+          if ($status -ne 0) {
+            if ($sync -match 'workflow changes|workflow scope') {
+              Write-Host "::warning::$me/winget-pkgs could not be synced because the WINGET_TOKEN lacks the workflow scope upstream workflow changes need; add the workflow scope to the token saved as WINGET_TOKEN (gh auth refresh -s workflow). wingetcreate will try the same sync and report it"
+            } else {
+              Write-Host "::warning::$me/winget-pkgs could not be synced; wingetcreate will try the same sync and report it"
+            }
           }
+          # A native command's exit status survives Write-Host, and the pwsh
+          # wrapper exits with it (#93): this pre-sync is best-effort, so end
+          # the step at zero and let the submit step run either way.
+          exit 0
 
       # wingetcreate runs holding the token, so the script checks the newest
       # one against the SHA-256 its publisher's release lists before it runs,
