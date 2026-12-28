@@ -146,12 +146,22 @@ and `harness.toml` configs that pre-date the flip don't break.
 
 ### Linux permissions on Windows
 
-Linux ownership and permissions are not applied to a mounted drive.
-Every Windows user who can see the drive can read every file regardless
-of its Linux mode bits, including root-owned files such as `/etc/shadow`.
-On a read-write mount they can also change those files. Keep the default
-read-only auto-mount unless you trust every local Windows user with the
-mounted filesystem.
+The mount reports a protected Windows security descriptor for every entry,
+built from its ext4 mode bits and ownership. SYSTEM and Administrators always
+have full access. A root-owned entry (uid 0) is owned by Administrators; any
+other entry is owned by the Windows user running the mount. The mode's owner
+bits apply to the owner, group bits apply to Authenticated Users (with gid 0
+covered by Administrators), and other bits apply to Everyone. A `0600` file or
+`0700` directory therefore grants no access to a non-owner, non-admin user,
+including root-owned files such as `/etc/shadow`.
+
+There is no configured numeric Linux uid/gid to Windows account mapping, and
+POSIX ACL extended attributes are not interpreted; only the owner, group and
+other mode bits are mapped. A security descriptor supplied when a file is
+created is validated and honoured for the lifetime of the mount. Changing a
+security descriptor through Windows reports not supported because ext4 has no
+Windows ACL store; changing permissions with `chmod`, or writing through
+`set_basic_info`, updates the mode bits that the descriptor is derived from.
 
 Extended attributes (xattrs) are exposed with their full Linux names
 (for example `user.color`, `security.capability`, `trusted.*`,

@@ -90,9 +90,7 @@ fn partition_byte_range(
         .checked_add(len)
         .ok_or_else(|| anyhow!("partition {part_n} end offset overflows u64"))?;
     if end > device_size {
-        bail!(
-            "partition {part_n} extends past device end: {end} > {device_size} bytes"
-        );
+        bail!("partition {part_n} extends past device end: {end} > {device_size} bytes");
     }
     Ok((base, len))
 }
@@ -126,9 +124,7 @@ pub(crate) fn process_is_elevated() -> bool {
         if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
             return false;
         }
-        let mut elevation = TOKEN_ELEVATION {
-            TokenIsElevated: 0,
-        };
+        let mut elevation = TOKEN_ELEVATION { TokenIsElevated: 0 };
         let mut returned = 0u32;
         let ok = GetTokenInformation(
             token,
@@ -184,6 +180,288 @@ fn region(image: &Path, part: Option<usize>) -> Result<Region> {
             })
         }
     }
+}
+
+/// Revision-1 self-relative SECURITY_DESCRIPTOR header size.
+#[cfg_attr(not(all(windows, feature = "mount")), allow(dead_code))]
+const SD_HEADER_LEN: usize = 20;
+#[cfg_attr(not(all(windows, feature = "mount")), allow(dead_code))]
+const SE_SELF_RELATIVE: u16 = 0x8000;
+#[cfg_attr(not(all(windows, feature = "mount")), allow(dead_code))]
+const SE_DACL_PRESENT: u16 = 0x0004;
+#[cfg_attr(not(all(windows, feature = "mount")), allow(dead_code))]
+const SE_DACL_PROTECTED: u16 = 0x1000;
+#[cfg_attr(not(all(windows, feature = "mount")), allow(dead_code))]
+const ACCESS_ALLOWED_ACE_TYPE: u8 = 0;
+#[cfg_attr(not(all(windows, feature = "mount")), allow(dead_code))]
+const FILE_ALL_ACCESS: u32 = 0x001F_01FF;
+
+// Explicit file-rights masks. WinFsp checks access against the descriptor
+// without applying the file-object generic mapping, so ACEs carry explicit
+// file rights rather than generic aliases.
+#[cfg_attr(not(all(windows, feature = "mount")), allow(dead_code))]
+const FILE_READ_DATA: u32 = 0x0000_0001;
+#[cfg_attr(not(all(windows, feature = "mount")), allow(dead_code))]
+const FILE_LIST_DIRECTORY: u32 = FILE_READ_DATA;
+#[cfg_attr(not(all(windows, feature = "mount")), allow(dead_code))]
+const FILE_WRITE_DATA: u32 = 0x0000_0002;
+#[cfg_attr(not(all(windows, feature = "mount")), allow(dead_code))]
+const FILE_APPEND_DATA: u32 = 0x0000_0004;
+#[cfg_attr(not(all(windows, feature = "mount")), allow(dead_code))]
+const FILE_READ_EA: u32 = 0x0000_0008;
+#[cfg_attr(not(all(windows, feature = "mount")), allow(dead_code))]
+const FILE_WRITE_EA: u32 = 0x0000_0010;
+#[cfg_attr(not(all(windows, feature = "mount")), allow(dead_code))]
+const FILE_EXECUTE: u32 = 0x0000_0020;
+#[cfg_attr(not(all(windows, feature = "mount")), allow(dead_code))]
+const FILE_TRAVERSE: u32 = FILE_EXECUTE;
+#[cfg_attr(not(all(windows, feature = "mount")), allow(dead_code))]
+const FILE_DELETE_CHILD: u32 = 0x0000_0040;
+#[cfg_attr(not(all(windows, feature = "mount")), allow(dead_code))]
+const FILE_READ_ATTRIBUTES: u32 = 0x0000_0080;
+#[cfg_attr(not(all(windows, feature = "mount")), allow(dead_code))]
+const FILE_WRITE_ATTRIBUTES: u32 = 0x0000_0100;
+#[cfg_attr(not(all(windows, feature = "mount")), allow(dead_code))]
+const DELETE: u32 = 0x0001_0000;
+#[cfg_attr(not(all(windows, feature = "mount")), allow(dead_code))]
+const READ_CONTROL: u32 = 0x0002_0000;
+#[cfg_attr(not(all(windows, feature = "mount")), allow(dead_code))]
+const SYNCHRONIZE: u32 = 0x0010_0000;
+#[cfg_attr(not(all(windows, feature = "mount")), allow(dead_code))]
+const GENERIC_ALL: u32 = 0x1000_0000;
+#[cfg_attr(not(all(windows, feature = "mount")), allow(dead_code))]
+const GENERIC_EXECUTE: u32 = 0x2000_0000;
+#[cfg_attr(not(all(windows, feature = "mount")), allow(dead_code))]
+const GENERIC_WRITE: u32 = 0x4000_0000;
+#[cfg_attr(not(all(windows, feature = "mount")), allow(dead_code))]
+const GENERIC_READ: u32 = 0x8000_0000;
+
+/// SID for NT AUTHORITY\SYSTEM (S-1-5-18).
+#[cfg_attr(not(all(windows, feature = "mount")), allow(dead_code))]
+const SID_SYSTEM: [u8; 12] = [1, 1, 0, 0, 0, 0, 0, 5, 18, 0, 0, 0];
+/// SID for BUILTIN\Administrators (S-1-5-32-544).
+#[cfg_attr(not(all(windows, feature = "mount")), allow(dead_code))]
+const SID_ADMINISTRATORS: [u8; 16] = [1, 2, 0, 0, 0, 0, 0, 5, 32, 0, 0, 0, 32, 2, 0, 0];
+/// SID for NT AUTHORITY\Authenticated Users (S-1-5-11).
+#[cfg_attr(not(all(windows, feature = "mount")), allow(dead_code))]
+const SID_AUTHENTICATED_USERS: [u8; 12] = [1, 1, 0, 0, 0, 0, 0, 5, 11, 0, 0, 0];
+/// SID for Everyone (S-1-1-0).
+#[cfg_attr(not(all(windows, feature = "mount")), allow(dead_code))]
+const SID_EVERYONE: [u8; 12] = [1, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0];
+
+#[cfg_attr(not(all(windows, feature = "mount")), allow(dead_code))]
+fn align4(n: usize) -> usize {
+    (n + 3) & !3
+}
+
+#[cfg_attr(not(all(windows, feature = "mount")), allow(dead_code))]
+fn valid_sid(sid: &[u8]) -> bool {
+    if sid.len() < 8 || sid[0] != 1 {
+        return false;
+    }
+    let count = sid[1] as usize;
+    count <= 15 && sid.len() == 8 + 4 * count
+}
+
+/// Explicit Windows rights for one POSIX permission class (0 owner,
+/// 1 group, 2 other) of an entry with `mode`.
+#[cfg_attr(not(all(windows, feature = "mount")), allow(dead_code))]
+fn mode_class_rights(mode: u16, class: u8, is_dir: bool) -> u32 {
+    let shift = match class {
+        0 => 6,
+        1 => 3,
+        _ => 0,
+    };
+    let bits = (mode >> shift) & 0o7;
+    let mut rights = 0u32;
+    if bits & 0o4 != 0 {
+        rights |= if is_dir {
+            FILE_LIST_DIRECTORY
+        } else {
+            FILE_READ_DATA
+        } | FILE_READ_EA
+            | FILE_READ_ATTRIBUTES
+            | READ_CONTROL
+            | SYNCHRONIZE;
+    }
+    if bits & 0o2 != 0 {
+        rights |= FILE_WRITE_DATA | FILE_APPEND_DATA | FILE_WRITE_EA | FILE_WRITE_ATTRIBUTES;
+        if is_dir {
+            if bits & 0o1 != 0 {
+                rights |= FILE_DELETE_CHILD;
+            }
+        } else {
+            rights |= DELETE;
+        }
+    }
+    if bits & 0o1 != 0 {
+        rights |= if is_dir { FILE_TRAVERSE } else { FILE_EXECUTE };
+        rights |= FILE_READ_ATTRIBUTES;
+    }
+    rights
+}
+
+/// Build a protected self-relative security descriptor from an ext4 inode's
+/// owner, group and mode bits.
+///
+/// There is no configured numeric uid/gid -> Windows account mapping, so the
+/// secure default is:
+/// - SYSTEM and BUILTIN\Administrators always have full access;
+/// - uid 0 (root) is owned by Administrators; any other uid is owned by the
+///   Windows user running the mount (`owner_sid`);
+/// - the owner ACE receives the mode's owner bits;
+/// - gid 0 is covered by Administrators; any other gid maps group bits to
+///   Authenticated Users;
+/// - other bits are granted to Everyone.
+///
+/// A 0600/0700 entry therefore grants nothing to non-owner, non-admin users.
+/// POSIX ACL xattrs are not interpreted; only mode bits are mapped.
+#[cfg_attr(not(all(windows, feature = "mount")), allow(dead_code))]
+fn build_security_descriptor(
+    owner_sid: &[u8],
+    uid: u32,
+    gid: u32,
+    mode: u16,
+    is_dir: bool,
+) -> Vec<u8> {
+    let selected_owner: &[u8] = if uid == 0 {
+        &SID_ADMINISTRATORS
+    } else if valid_sid(owner_sid) {
+        owner_sid
+    } else {
+        &SID_SYSTEM
+    };
+
+    let group_sid: &[u8] = if gid == 0 {
+        &SID_ADMINISTRATORS
+    } else {
+        &SID_AUTHENTICATED_USERS
+    };
+    let mut aces: Vec<(u32, Vec<u8>)> = vec![
+        (FILE_ALL_ACCESS, SID_SYSTEM.to_vec()),
+        (FILE_ALL_ACCESS, SID_ADMINISTRATORS.to_vec()),
+    ];
+    let owner_rights = mode_class_rights(mode, 0, is_dir);
+    if owner_rights != 0 && !aces.iter().any(|(_, sid)| sid.as_slice() == selected_owner) {
+        aces.push((owner_rights, selected_owner.to_vec()));
+    }
+    let group_rights = mode_class_rights(mode, 1, is_dir);
+    if group_rights != 0 && group_sid != selected_owner {
+        aces.push((group_rights, group_sid.to_vec()));
+    }
+    let other_rights = mode_class_rights(mode, 2, is_dir);
+    if other_rights != 0 {
+        aces.push((other_rights, SID_EVERYONE.to_vec()));
+    }
+
+    let dacl_len: usize = 8 + aces.iter().map(|(_, sid)| 8 + sid.len()).sum::<usize>();
+    // Windows lays a self-relative descriptor out with the ACLs first and the
+    // owner/group SIDs after them (MS-DTYP 2.4.6 Appendix B note 72); put the
+    // DACL at the header boundary and the owner after it.
+    let dacl_off = SD_HEADER_LEN;
+    let owner_off = align4(dacl_off + dacl_len);
+    let group_off = align4(owner_off + selected_owner.len());
+    let mut sd = vec![0u8; group_off + group_sid.len()];
+    sd[0] = 1;
+    sd[2..4]
+        .copy_from_slice(&(SE_SELF_RELATIVE | SE_DACL_PRESENT | SE_DACL_PROTECTED).to_le_bytes());
+    sd[4..8].copy_from_slice(&(owner_off as u32).to_le_bytes());
+    sd[8..12].copy_from_slice(&(group_off as u32).to_le_bytes());
+    sd[16..20].copy_from_slice(&(dacl_off as u32).to_le_bytes());
+    sd[owner_off..owner_off + selected_owner.len()].copy_from_slice(selected_owner);
+    sd[group_off..group_off + group_sid.len()].copy_from_slice(group_sid);
+
+    let d = &mut sd[dacl_off..dacl_off + dacl_len];
+    d[0] = 2;
+    d[2..4].copy_from_slice(&(dacl_len as u16).to_le_bytes());
+    d[4..6].copy_from_slice(&(aces.len() as u16).to_le_bytes());
+    let mut pos = 8;
+    for (mask, sid) in &aces {
+        let ace_len = 8 + sid.len();
+        d[pos] = ACCESS_ALLOWED_ACE_TYPE;
+        d[pos + 2..pos + 4].copy_from_slice(&(ace_len as u16).to_le_bytes());
+        d[pos + 4..pos + 8].copy_from_slice(&mask.to_le_bytes());
+        d[pos + 8..pos + ace_len].copy_from_slice(sid);
+        pos += ace_len;
+    }
+    sd
+}
+
+/// Minimal structural validation for a caller-supplied self-relative
+/// security descriptor before it is retained for a created entry.
+#[cfg_attr(not(all(windows, feature = "mount")), allow(dead_code))]
+fn validate_self_relative_security_descriptor(sd: &[u8]) -> bool {
+    if sd.len() < SD_HEADER_LEN || sd[0] != 1 {
+        return false;
+    }
+    let control = u16::from_le_bytes([sd[2], sd[3]]);
+    if control & SE_SELF_RELATIVE == 0 {
+        return false;
+    }
+    let owner_off = u32::from_le_bytes(sd[4..8].try_into().unwrap()) as usize;
+    if owner_off != 0 {
+        if owner_off < SD_HEADER_LEN || owner_off + 8 > sd.len() || sd[owner_off] != 1 {
+            return false;
+        }
+        let owner_len = 8 + 4 * sd[owner_off + 1] as usize;
+        if owner_off + owner_len > sd.len() {
+            return false;
+        }
+    }
+    if control & SE_DACL_PRESENT != 0 {
+        let dacl_off = u32::from_le_bytes(sd[16..20].try_into().unwrap()) as usize;
+        if dacl_off < SD_HEADER_LEN || dacl_off + 8 > sd.len() {
+            return false;
+        }
+        let acl_len = u16::from_le_bytes([sd[dacl_off + 2], sd[dacl_off + 3]]) as usize;
+        if acl_len < 8 || dacl_off + acl_len > sd.len() {
+            return false;
+        }
+        let ace_count = u16::from_le_bytes([sd[dacl_off + 4], sd[dacl_off + 5]]) as usize;
+        let mut pos = dacl_off + 8;
+        for _ in 0..ace_count {
+            if pos + 8 > dacl_off + acl_len {
+                return false;
+            }
+            let ace_len = u16::from_le_bytes([sd[pos + 2], sd[pos + 3]]) as usize;
+            if ace_len < 8 || pos + ace_len > dacl_off + acl_len {
+                return false;
+            }
+            pos += ace_len;
+        }
+    }
+    true
+}
+
+/// Whether the requested access can be satisfied by an entry whose mode has
+/// the given POSIX bits. WinFsp has already checked the token against the
+/// returned DACL; this is the driver's defense-in-depth check that a file
+/// with no read/write/execute bit in any class refuses that operation.
+#[cfg_attr(not(all(windows, feature = "mount")), allow(dead_code))]
+fn check_requested_access(granted_access: u32, mode: u16, is_dir: bool) -> bool {
+    let _ = is_dir;
+    let wants_write = granted_access
+        & (FILE_WRITE_DATA
+            | FILE_APPEND_DATA
+            | FILE_WRITE_EA
+            | FILE_WRITE_ATTRIBUTES
+            | FILE_DELETE_CHILD
+            | GENERIC_WRITE
+            | GENERIC_ALL)
+        != 0;
+    let wants_read =
+        granted_access & (FILE_READ_DATA | FILE_READ_EA | GENERIC_READ | GENERIC_ALL) != 0;
+    let wants_execute = granted_access & (FILE_EXECUTE | GENERIC_EXECUTE | GENERIC_ALL) != 0;
+    if wants_write && (mode & 0o222) == 0 {
+        return false;
+    }
+    if wants_read && (mode & 0o444) == 0 {
+        return false;
+    }
+    if wants_execute && (mode & 0o111) == 0 {
+        return false;
+    }
+    true
 }
 
 /// RAII handle around `*mut fs_ext4_fs_t`.
@@ -781,6 +1059,7 @@ mod winfsp_adapter {
 
     use anyhow::{anyhow, Context, Result};
     use fs_ext4::capi::*;
+    use std::collections::HashMap;
     use std::ffi::{c_void, CString};
     use std::os::windows::ffi::OsStrExt;
     use std::path::PathBuf;
@@ -1015,6 +1294,48 @@ mod winfsp_adapter {
         status
     }
 
+    /// The SID of the Windows user running the mount. Used as the owner SID
+    /// for non-root ext4 inodes, since no numeric uid mapping is configured.
+    fn current_user_sid() -> Option<Vec<u8>> {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::Security::{
+            GetLengthSid, GetTokenInformation, TokenUser, TOKEN_QUERY, TOKEN_USER,
+        };
+        use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+        let mut token = std::ptr::null_mut();
+        if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+            return None;
+        }
+        let mut needed = 0u32;
+        unsafe {
+            GetTokenInformation(token, TokenUser, std::ptr::null_mut(), 0, &mut needed);
+        }
+        if needed == 0 {
+            unsafe { CloseHandle(token) };
+            return None;
+        }
+        let mut buf = vec![0u8; needed as usize];
+        let ok = unsafe {
+            GetTokenInformation(
+                token,
+                TokenUser,
+                buf.as_mut_ptr() as *mut c_void,
+                needed,
+                &mut needed,
+            )
+        };
+        unsafe { CloseHandle(token) };
+        if ok == 0 {
+            return None;
+        }
+        let tu = unsafe { &*(buf.as_ptr() as *const TOKEN_USER) };
+        let len = unsafe { GetLengthSid(tu.User.Sid) } as usize;
+        if len < 8 || len > buf.len() {
+            return None;
+        }
+        Some(unsafe { std::slice::from_raw_parts(tu.User.Sid as *const u8, len) }.to_vec())
+    }
+
     /// Per-open file handle state.
     pub struct Ext4FileContext {
         pub inode: u32,
@@ -1045,6 +1366,10 @@ mod winfsp_adapter {
         total_blocks: u64,
         free_blocks: u64,
         uuid: [u8; 16],
+        owner_sid: Vec<u8>,
+        /// Security descriptors supplied at create time, keyed by
+        /// (inode, generation), for the lifetime of this mount.
+        security_descriptors: Mutex<HashMap<(u32, u32), Vec<u8>>>,
     }
 
     impl Ext4Context {
@@ -1061,6 +1386,7 @@ mod winfsp_adapter {
                 .map(|&b| b as u8)
                 .collect();
             let label = String::from_utf8_lossy(&label_bytes).into_owned();
+            let owner_sid = current_user_sid().unwrap_or_else(|| super::SID_SYSTEM.to_vec());
             Ok(Self {
                 mount,
                 label,
@@ -1068,7 +1394,22 @@ mod winfsp_adapter {
                 total_blocks: vi.total_blocks,
                 free_blocks: vi.free_blocks,
                 uuid: vi.uuid,
+                owner_sid,
+                security_descriptors: Mutex::new(HashMap::new()),
             })
+        }
+
+        fn security_descriptor_for(&self, attr: &fs_ext4_attr_t) -> Vec<u8> {
+            if let Some(sd) = self
+                .security_descriptors
+                .lock()
+                .unwrap()
+                .get(&(attr.inode, attr.generation))
+            {
+                return sd.clone();
+            }
+            let is_dir = matches!(attr.file_type, fs_ext4_file_type_t::Dir);
+            super::build_security_descriptor(&self.owner_sid, attr.uid, attr.gid, attr.mode, is_dir)
         }
 
         /// Defense-in-depth check used by every mutating WinFsp callback.
@@ -1092,7 +1433,7 @@ mod winfsp_adapter {
         fn get_security_by_name(
             &self,
             file_name: &U16CStr,
-            _security_descriptor: Option<&mut [c_void]>,
+            security_descriptor: Option<&mut [c_void]>,
             _resolve_reparse: impl FnOnce(&U16CStr) -> Option<FileSecurity>,
         ) -> FspResult<FileSecurity> {
             let unix_path = winpath_to_unix(file_name).map_err(|_| STATUS_OBJECT_NAME_NOT_FOUND)?;
@@ -1106,20 +1447,52 @@ mod winfsp_adapter {
             if (attr.mode & 0o222) == 0 {
                 attrs |= FILE_ATTRIBUTE_READONLY.0;
             }
-            // RO surface — we don't write a real security descriptor.
-            // WinFsp will synthesize a default-permissive one.
+            let sd = self.security_descriptor_for(&attr);
+            if let Some(buf) = security_descriptor {
+                if buf.len() >= sd.len() {
+                    unsafe {
+                        std::ptr::copy_nonoverlapping(
+                            sd.as_ptr(),
+                            buf.as_mut_ptr() as *mut u8,
+                            sd.len(),
+                        );
+                    }
+                }
+            }
             Ok(FileSecurity {
                 reparse: false,
-                sz_security_descriptor: 0,
+                sz_security_descriptor: sd.len() as u64,
                 attributes: attrs,
             })
+        }
+
+        fn get_security(
+            &self,
+            context: &Self::FileContext,
+            security_descriptor: Option<&mut [c_void]>,
+        ) -> FspResult<u64> {
+            let attr = context.attr.lock().unwrap();
+            let sd = self.security_descriptor_for(&attr);
+            if let Some(buf) = security_descriptor {
+                if buf.len() < sd.len() {
+                    return Err(STATUS_BUFFER_OVERFLOW.into());
+                }
+                unsafe {
+                    std::ptr::copy_nonoverlapping(
+                        sd.as_ptr(),
+                        buf.as_mut_ptr() as *mut u8,
+                        sd.len(),
+                    );
+                }
+            }
+            Ok(sd.len() as u64)
         }
 
         fn open(
             &self,
             file_name: &U16CStr,
             _create_options: u32,
-            _granted_access: FILE_ACCESS_RIGHTS,
+            granted_access: FILE_ACCESS_RIGHTS,
             file_info: &mut OpenFileInfo,
         ) -> FspResult<Self::FileContext> {
             let initial_path =
@@ -1127,6 +1500,10 @@ mod winfsp_adapter {
             // Follow symlinks so the context records the resolved path; reads and
             // writes then operate on the actual file inode, not the symlink inode.
             let (resolved_path, attr) = stat_path_resolved(self.mount.fs, &initial_path)?;
+            let is_dir = matches!(attr.file_type, fs_ext4_file_type_t::Dir);
+            if !super::check_requested_access(granted_access, attr.mode, is_dir) {
+                return Err(STATUS_ACCESS_DENIED.into());
+            }
             populate_file_info(&attr, file_info.as_mut());
             Ok(Ext4FileContext {
                 inode: attr.inode,
@@ -1257,12 +1634,12 @@ mod winfsp_adapter {
             &self,
             file_name: &U16CStr,
             create_options: u32,
-            _granted_access: FILE_ACCESS_RIGHTS,
+            granted_access: FILE_ACCESS_RIGHTS,
             file_attributes: FILE_FLAGS_AND_ATTRIBUTES,
-            _security_descriptor: Option<&[c_void]>,
+            security_descriptor: Option<&[c_void]>,
             _allocation_size: u64,
-            _extra_buffer: Option<&[u8]>,
-            _extra_buffer_is_reparse_point: bool,
+            extra_buffer: Option<&[u8]>,
+            extra_buffer_is_reparse_point: bool,
             file_info: &mut OpenFileInfo,
         ) -> FspResult<Self::FileContext> {
             self.ensure_writable()?;
@@ -1279,6 +1656,22 @@ mod winfsp_adapter {
             if file_attributes & FILE_ATTRIBUTE_READONLY.0 != 0 {
                 mode &= !0o222;
             }
+            let supplied_sd = if let Some(sd_slice) = security_descriptor {
+                let bytes = unsafe {
+                    std::slice::from_raw_parts(sd_slice.as_ptr() as *const u8, sd_slice.len())
+                };
+                if !super::validate_self_relative_security_descriptor(bytes) {
+                    return Err(STATUS_INVALID_PARAMETER.into());
+                }
+                Some(bytes.to_vec())
+            } else {
+                None
+            };
+            // The handle created for the caller may write even when the
+            // READONLY attribute strips the stored write bits afterwards.
+            if !super::check_requested_access(granted_access, mode | 0o200, is_dir) {
+                return Err(STATUS_ACCESS_DENIED.into());
+            }
 
             let ino = if is_dir {
                 unsafe { fs_ext4_mkdir(self.mount.fs, cp.as_ptr(), mode) }
@@ -1291,13 +1684,19 @@ mod winfsp_adapter {
             }
 
             // Apply any EA data the caller supplied at creation time.
-            if let Some(ea) = _extra_buffer {
-                if !_extra_buffer_is_reparse_point {
+            if let Some(ea) = extra_buffer {
+                if !extra_buffer_is_reparse_point {
                     apply_ea_buffer(self.mount.fs, &cp, ea)?;
                 }
             }
 
             let attr = stat_path(self.mount.fs, &unix_path)?;
+            if let Some(bytes) = supplied_sd {
+                self.security_descriptors
+                    .lock()
+                    .unwrap()
+                    .insert((attr.inode, attr.generation), bytes);
+            }
             populate_file_info(&attr, file_info.as_mut());
             Ok(Ext4FileContext {
                 inode: attr.inode,
@@ -1610,12 +2009,10 @@ mod winfsp_adapter {
             _security_information: u32,
             _modification_descriptor: ModificationDescriptor,
         ) -> FspResult<()> {
-            // v1: pretend success. ext4 ACL/security model maps awkwardly
-            // to NT SDs and Explorer doesn't gate writes on this path
-            // when the volume isn't read-only. Return Ok rather than
-            // INVALID_DEVICE_REQUEST so apps that always set security
-            // on create (Office, etc.) don't blow up.
-            Ok(())
+            // ext4 has no Windows ACL store. Report unsupported explicitly
+            // rather than claiming a change that was never persisted; a
+            // descriptor supplied at create time is honoured for this mount.
+            Err(STATUS_NOT_SUPPORTED.into())
         }
 
         // ---------------------------------------------------------------------------
@@ -2483,5 +2880,126 @@ mod ea_policy_tests {
             ea_mutation_allowed("security.capability", true),
             "an elevated caller may set security.* attributes"
         );
+    }
+}
+
+#[cfg(test)]
+mod access_control_tests {
+    use super::*;
+
+    const TEST_USER_SID: [u8; 28] = [
+        1, 5, 0, 0, 0, 0, 0, 5, 21, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 232, 3, 0, 0,
+    ];
+
+    fn sd_parts(sd: &[u8]) -> (Vec<u8>, Vec<(u32, Vec<u8>)>) {
+        let owner_off = u32::from_le_bytes(sd[4..8].try_into().unwrap()) as usize;
+        let owner_len = 8 + 4 * sd[owner_off + 1] as usize;
+        let owner = sd[owner_off..owner_off + owner_len].to_vec();
+        let dacl_off = u32::from_le_bytes(sd[16..20].try_into().unwrap()) as usize;
+        let count = u16::from_le_bytes([sd[dacl_off + 4], sd[dacl_off + 5]]) as usize;
+        let mut aces = Vec::new();
+        let mut pos = dacl_off + 8;
+        for _ in 0..count {
+            let len = u16::from_le_bytes([sd[pos + 2], sd[pos + 3]]) as usize;
+            let mask = u32::from_le_bytes(sd[pos + 4..pos + 8].try_into().unwrap());
+            let sid = sd[pos + 8..pos + len].to_vec();
+            aces.push((mask, sid));
+            pos += len;
+        }
+        (owner, aces)
+    }
+
+    fn rights_for(aces: &[(u32, Vec<u8>)], sid: &[u8]) -> u32 {
+        aces.iter()
+            .filter(|(_, s)| s.as_slice() == sid)
+            .fold(0, |acc, (mask, _)| acc | mask)
+    }
+
+    #[test]
+    fn mode_0600_file_is_owner_only_and_not_everyone_readable() {
+        let sd = build_security_descriptor(&TEST_USER_SID, 1000, 1000, 0o600, false);
+        assert!(validate_self_relative_security_descriptor(&sd));
+        let (owner, aces) = sd_parts(&sd);
+        assert_eq!(owner.as_slice(), &TEST_USER_SID);
+        assert_eq!(rights_for(&aces, &SID_SYSTEM), FILE_ALL_ACCESS);
+        assert_eq!(rights_for(&aces, &SID_ADMINISTRATORS), FILE_ALL_ACCESS);
+        let owner_rights = rights_for(&aces, &TEST_USER_SID);
+        assert_ne!(owner_rights & FILE_READ_DATA, 0, "owner may read");
+        assert_ne!(owner_rights & FILE_WRITE_DATA, 0, "owner may write");
+        assert_eq!(owner_rights & FILE_EXECUTE, 0, "0600 has no execute bit");
+        assert_eq!(
+            rights_for(&aces, &SID_AUTHENTICATED_USERS) & FILE_READ_DATA,
+            0
+        );
+        assert_eq!(rights_for(&aces, &SID_EVERYONE) & FILE_READ_DATA, 0);
+    }
+
+    #[test]
+    fn mode_0644_grants_others_read_but_not_write() {
+        let sd = build_security_descriptor(&TEST_USER_SID, 1000, 1000, 0o644, false);
+        let (_, aces) = sd_parts(&sd);
+        let owner = rights_for(&aces, &TEST_USER_SID);
+        assert_ne!(owner & FILE_READ_DATA, 0);
+        assert_ne!(owner & FILE_WRITE_DATA, 0);
+        let other = rights_for(&aces, &SID_EVERYONE);
+        assert_ne!(other & FILE_READ_DATA, 0, "other may read 0644");
+        assert_eq!(other & FILE_WRITE_DATA, 0, "other may not write 0644");
+        assert_eq!(rights_for(&aces, &SID_SYSTEM), FILE_ALL_ACCESS);
+        assert_eq!(rights_for(&aces, &SID_ADMINISTRATORS), FILE_ALL_ACCESS);
+    }
+
+    #[test]
+    fn mode_0700_directory_denies_traverse_to_non_owner() {
+        let sd = build_security_descriptor(&TEST_USER_SID, 1000, 1000, 0o700, true);
+        let (_, aces) = sd_parts(&sd);
+        let owner = rights_for(&aces, &TEST_USER_SID);
+        assert_ne!(owner & FILE_LIST_DIRECTORY, 0);
+        assert_ne!(owner & FILE_TRAVERSE, 0);
+        let other = rights_for(&aces, &SID_EVERYONE);
+        assert_eq!(other & FILE_LIST_DIRECTORY, 0);
+        assert_eq!(other & FILE_TRAVERSE, 0);
+    }
+
+    #[test]
+    fn root_owned_0600_file_is_owned_by_administrators() {
+        let sd = build_security_descriptor(&TEST_USER_SID, 0, 0, 0o600, false);
+        let (owner, aces) = sd_parts(&sd);
+        assert_eq!(owner.as_slice(), &SID_ADMINISTRATORS);
+        assert_eq!(rights_for(&aces, &TEST_USER_SID) & FILE_READ_DATA, 0);
+        assert_eq!(rights_for(&aces, &SID_EVERYONE) & FILE_READ_DATA, 0);
+        assert_eq!(rights_for(&aces, &SID_ADMINISTRATORS), FILE_ALL_ACCESS);
+        assert_eq!(rights_for(&aces, &SID_SYSTEM), FILE_ALL_ACCESS);
+    }
+
+    #[test]
+    fn requested_access_is_checked_against_mode_bits() {
+        assert!(check_requested_access(FILE_READ_DATA, 0o444, false));
+        assert!(!check_requested_access(FILE_WRITE_DATA, 0o444, false));
+        assert!(check_requested_access(FILE_READ_DATA, 0o600, false));
+        assert!(check_requested_access(FILE_WRITE_DATA, 0o600, false));
+        assert!(!check_requested_access(FILE_READ_DATA, 0o000, false));
+        assert!(!check_requested_access(FILE_WRITE_DATA, 0o000, false));
+        assert!(check_requested_access(
+            FILE_LIST_DIRECTORY | FILE_TRAVERSE,
+            0o755,
+            true
+        ));
+        assert!(!check_requested_access(FILE_TRAVERSE, 0o644, true));
+        assert!(check_requested_access(0x0010_0080, 0o000, false));
+    }
+
+    #[test]
+    fn invalid_security_descriptors_are_rejected() {
+        let sd = build_security_descriptor(&TEST_USER_SID, 1000, 1000, 0o600, false);
+        assert!(validate_self_relative_security_descriptor(&sd));
+        assert!(!validate_self_relative_security_descriptor(&sd[..12]));
+        let mut absolute = sd.clone();
+        absolute[2] &= !0x80;
+        absolute[3] &= !0x80;
+        assert!(!validate_self_relative_security_descriptor(&absolute));
+        let mut bad_dacl = sd.clone();
+        let dacl_off = u32::from_le_bytes(bad_dacl[16..20].try_into().unwrap()) as usize;
+        bad_dacl[dacl_off + 2..dacl_off + 4].copy_from_slice(&u16::MAX.to_le_bytes());
+        assert!(!validate_self_relative_security_descriptor(&bad_dacl));
     }
 }
