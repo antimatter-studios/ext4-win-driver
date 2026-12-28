@@ -1220,7 +1220,8 @@ mod winfsp_adapter {
         info.reparse_tag = 0;
         info.file_size = attr.size;
         // Allocation size: round up to 4 KiB, fine for an RO surface.
-        info.allocation_size = (attr.size + 4095) & !4095;
+        // Saturate rather than wrap for an impossible u64-near-max size.
+        info.allocation_size = attr.size.saturating_add(4095) & !4095;
         // Use sub-second precision where available (crtime_nsec / mtime_nsec may
         // be 0 on old ext2/3 inodes; the fallback in fill_attr zeros the nsec fields).
         let ct = unix_to_filetime(attr.crtime, attr.crtime_nsec)
@@ -1749,8 +1750,8 @@ mod winfsp_adapter {
         }
 
         fn get_volume_info(&self, out_volume_info: &mut VolumeInfo) -> FspResult<()> {
-            out_volume_info.total_size = self.total_blocks * self.block_size;
-            out_volume_info.free_size = self.free_blocks * self.block_size;
+            out_volume_info.total_size = self.total_blocks.saturating_mul(self.block_size);
+            out_volume_info.free_size = self.free_blocks.saturating_mul(self.block_size);
             let label = if self.label.is_empty() {
                 "ext4"
             } else {

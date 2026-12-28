@@ -81,15 +81,37 @@ not run on the host CPU.
 bash scripts/fetch-winfsp-msi.sh
 ```
 
-No WinFsp version is written in this repository. The script asks GitHub for
-the newest full release, checks the MSI against the SHA256 published for it,
-and writes the version and checksum to `installer/redist/winfsp.record`.
-[`build.ps1`](build.ps1) checks the MSI against that record again, and that
-Windows accepts its signature as Navimatics', before bundling it. With GitHub
-down, the script uses the last MSI it verified and warns which version it is.
+No WinFsp version is pinned for the bundled redistributable itself. The
+script asks GitHub for the newest full release, checks the MSI against the
+SHA256 published for it, and writes the version and checksum to
+`installer/redist/winfsp.record`. [`build.ps1`](build.ps1) checks the MSI
+against that record again, rejects an empty or malformed computed hash, and
+requires a valid Authenticode signature whose publisher organisation is
+exactly `NAVIMATICS LLC`, before bundling it. With GitHub down, the script
+uses the last MSI it verified and warns which version it is.
 
-The version feeds `Bundle.wxs`'s `DetectCondition` so end users already
-running a newer WinFsp don't get downgraded.
+The version feeds `Bundle.wxs`'s `InstallCondition` (`NOT
+(WinFspInstalledVersion AND WinFspInstalledVersion >= v$(var.WinFspVersion))`)
+so the WinFsp MSI is installed when WinFsp is absent or older and skipped
+when an equal or newer version is already installed; end users are not
+downgraded.
+
+## CI WinFsp pin
+
+The Windows CI toolchain (`scripts/install-winfsp.ps1`) installs WinFsp for
+build headers, so it pins the current full release instead of taking
+whatever Chocolatey serves that day:
+
+- Version: `2.2.26323` (`choco install winfsp --version 2.2.26323`)
+- Published MSI SHA256: `36ce01f9eedbbe6842b7fb4bedc79d7d4f71983e8aceb6877b46a07b331c7e19`
+- Verification: the script checks the installed WinFsp version and requires a
+  valid Authenticode signature from `NAVIMATICS LLC` on every installed
+  `winfsp-*.dll`.
+
+To update the pin, set `$WinFspVersion` (and the published MSI checksum
+comment) in `scripts/install-winfsp.ps1` from the newest full release of
+`winfsp/winfsp`, then update the version here. The Windows build job runs the
+script and fails if the installed version or publisher does not match.
 
 ## What the MSI does
 

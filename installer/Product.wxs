@@ -235,7 +235,7 @@
         <RegistryKey Root="HKCR" Key="SystemFileAssociations\.img\shell\MountAsExt4\command">
           <RegistryValue
               Type="string"
-              Value="powershell.exe -NoProfile -ExecutionPolicy Bypass -File &quot;[INSTALLFOLDER]Mount-Ext4.ps1&quot; &quot;%1&quot;"
+              Value="[SystemRoot]\System32\WindowsPowerShell\v1.0\powershell.exe -NoProfile -ExecutionPolicy Bypass -File &quot;[INSTALLFOLDER]Mount-Ext4.ps1&quot; &quot;%1&quot;"
               KeyPath="yes" />
         </RegistryKey>
       </Component>
@@ -256,8 +256,7 @@
             Id="MountImgShortcut"
             Name="Mount ext4 image..."
             Description="Pick an ext4 .img file and mount it as a Windows drive letter."
-            Target="powershell.exe"
-            Arguments="-NoExit -ExecutionPolicy Bypass -File &quot;[INSTALLFOLDER]Mount-Ext4.ps1&quot;"
+            Target="[SystemRoot]\System32\WindowsPowerShell\v1.0\powershell.exe" Arguments="-NoProfile -NoExit -ExecutionPolicy Bypass -File &quot;[INSTALLFOLDER]Mount-Ext4.ps1&quot;"
             WorkingDirectory="INSTALLFOLDER"
             Icon="ext4Icon.exe"
             IconIndex="0" />

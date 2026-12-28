@@ -173,6 +173,9 @@ WiX 4+ not found. Install with:
 or via winget: winget install WiXToolset.WiX
 "@
 }
+if (-not $wix.Source -or -not (Test-Path -LiteralPath $wix.Source)) {
+    throw "wix was not resolved to an executable path: $($wix.Source)"
+}
 
 Write-Host "WiX:        $($wix.Source)"
 Write-Host "Version:    $Version"
@@ -188,7 +191,7 @@ Push-Location $scriptDir
 try {
     Write-Host ""
     Write-Host "[1/2] Building MSI..."
-    & wix build `
+    & $wix.Source build `
         -ext WixToolset.Util.wixext `
         -d "Version=$Version" `
         -d "ExePath=$ExePath" `
@@ -222,17 +225,27 @@ if ($WinFspSha256 -notmatch '^[0-9a-f]{64}$') {
 }
 $winFspMsi = Join-Path $redistDir $WinFspMsiName
 
-$actual = (Get-FileHash -Algorithm SHA256 $winFspMsi).Hash.ToLowerInvariant()
+$hash = (Get-FileHash -Algorithm SHA256 $winFspMsi).Hash
+$actual = if ($hash) { $hash.ToLowerInvariant() } else { '' }
+if ($actual -notmatch '^[0-9a-f]{64}$') {
+    throw "WinFsp MSI SHA256 is empty or malformed: '$actual'"
+}
 if ($actual -ne $WinFspSha256) {
     Remove-Item -Force $winFspMsi
     throw "WinFsp MSI SHA256 mismatch.`n  expected: $WinFspSha256`n  actual:   $actual`nRemoved the file; it came from $WinFspUrl."
 }
 # The checksum says it is the file on the release; the signature, that WinFsp's
-# publisher made it.
+# publisher made it. Match the organisation exactly rather than accepting any
+# subject that happens to contain a Navimatics-looking substring.
 $signature = Get-AuthenticodeSignature $winFspMsi
-$signer = $signature.SignerCertificate.Subject
-if ($signature.Status -ne 'Valid' -or $signer -notmatch 'O="?Navimatics') {
-    throw "WinFsp MSI signature is $($signature.Status), signed by '$signer'; expected a valid one from Navimatics."
+$cert = $signature.SignerCertificate
+$signer = if ($cert) { $cert.Subject } else { '' }
+$publisher = $null
+if ($signer -match '(?:^|,)\s*O=(?:"([^"]*)"|([^,]*))') {
+    $publisher = if ($Matches[1]) { $Matches[1] } else { $Matches[2].Trim() }
+}
+if ($signature.Status -ne 'Valid' -or $publisher -cne 'NAVIMATICS LLC') {
+    throw "WinFsp MSI signature is $($signature.Status), signed by '$signer' (publisher '$publisher'); expected a valid one from NAVIMATICS LLC."
 }
 Write-Host "WinFsp $WinFspVersion verified: SHA256 $actual, signed by $signer"
 
@@ -244,7 +257,7 @@ try {
     # NuGet now ships as WixToolset.BootstrapperApplications.wixext. The bal:
     # xmlns/element names in Bundle.wxs are unchanged -- only the package +
     # -ext arg moved.
-    & wix build `
+    & $wix.Source build `
         -ext WixToolset.Util.wixext `
         -ext WixToolset.BootstrapperApplications.wixext `
         -d "Version=$Version" `

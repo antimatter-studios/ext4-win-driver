@@ -24,6 +24,26 @@ pub fn is_ext4(bytes: &[u8]) -> bool {
     bytes[EXT4_MAGIC_OFFSET..EXT4_MAGIC_OFFSET + 2] == EXT4_MAGIC
 }
 
+/// LUKS header magic at offset 0, followed by the big-endian version.
+const LUKS_MAGIC: [u8; 6] = *b"LUKS\xba\xbe";
+const LUKS2_VERSION: [u8; 2] = [0x00, 0x02];
+
+/// Return true iff `bytes` starts with a LUKS2 header (magic `LUKS\xba\xbe`
+/// and version 2). LUKS1 is deliberately not reported: it is unsupported and
+/// the service should not try to mount it.
+pub fn is_luks2(bytes: &[u8]) -> bool {
+    bytes.len() >= LUKS_MAGIC.len() + LUKS2_VERSION.len()
+        && bytes[..LUKS_MAGIC.len()] == LUKS_MAGIC
+        && bytes[LUKS_MAGIC.len()..LUKS_MAGIC.len() + LUKS2_VERSION.len()] == LUKS2_VERSION
+}
+
+/// Volumes the auto-mount watcher should hand to `ext4 mount`: a plain ext4
+/// filesystem or a LUKS2 container (which the CLI can unlock only when its
+/// launcher command line carries `--experimental` and a passphrase file).
+pub fn is_supported_volume(bytes: &[u8]) -> bool {
+    is_ext4(bytes) || is_luks2(bytes)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

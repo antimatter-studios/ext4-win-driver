@@ -35,7 +35,7 @@ impl FsBackend for Ext4Backend {
     const FILE_EXTENSION: &'static str = "img";
 
     fn detect(bytes: &[u8]) -> bool {
-        probe::is_ext4(bytes)
+        probe::is_supported_volume(bytes)
     }
 }
 

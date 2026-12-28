@@ -83,7 +83,7 @@ Download `ext4-win-driver-<ver>-<arch>-Setup.exe` (`arch` is `x64` or
 [Releases](https://github.com/antimatter-studios/ext4-win-driver/releases),
 run it, accept the GPL-3 prompt. The installer:
 
-- chains the WinFsp MSI if WinFsp isn't already installed,
+- chains the WinFsp MSI if WinFsp is absent or older than the bundled version,
 - drops `ext4.exe` and `Mount-Ext4.ps1` into `C:\Program Files\ext4-win-driver\`,
 - registers `ExtFsWatcher` as an automatic Windows service and starts it,
 - registers the `ext4-mount` service-class with WinFsp.Launcher,
@@ -196,10 +196,12 @@ the write path is never attached.
 
 The passphrase file's bytes are the passphrase **verbatim**: no trailing
 newline is stripped, so `printf '%s' secret > key.txt` and
-`echo secret > key.txt` are different passphrases. With no
-`--luks-passphrase-file` and a terminal on stdin, the driver prompts for
-one; with no file and no terminal (a service, a script) it refuses and
-names the flag. The passphrase is never printed and is wiped after use.
+`echo secret > key.txt` are different passphrases. It must be a regular file
+no larger than 1 MiB; a directory, FIFO or oversized file is refused before
+reading. With no `--luks-passphrase-file` and a terminal on stdin, the driver
+prompts for one; with no file and no terminal (a service, a script) it
+refuses and names the flag. The passphrase is never printed and is wiped
+after use.
 
 Supported: LUKS2 headers, keyslot KDFs argon2id, argon2i and
 pbkdf2-sha256/pbkdf2-sha512, and `aes-xts-plain64` data segments with
@@ -207,13 +209,15 @@ pbkdf2-sha256/pbkdf2-sha512, and `aes-xts-plain64` data segments with
 non-`aes-xts` ciphers, integrity protection or a reencryption in progress,
 detached headers, and any keyslot or segment type not listed above.
 
-The auto-mount service unlocks LUKS only when both `--experimental` and a
-passphrase file are in its launcher command line (append
-` --experimental --luks-passphrase-file <FILE>` to the `ext4-mount`
-CommandLine above); without `--experimental` a LUKS2 volume is not recognised
-at all, and there is no stored-key flow yet. Experimental means it has not been
-tried on real hardware by anyone but us: test a dummy volume first, never the
-only copy of your data.
+The auto-mount service probes both ext4 superblock magic and the LUKS2 header
+so a LUKS2 partition is recognised. It unlocks one only when both
+`--experimental` and a passphrase file are in its launcher command line
+(append ` --experimental --luks-passphrase-file <FILE>` to the `ext4-mount`
+CommandLine above); without those flags the mount attempt reports the
+missing opt-in/passphrase rather than mounting the ciphertext as ext4. There
+is no stored-key flow yet. Experimental means it has not been tried on real
+hardware by anyone but us: test a dummy volume first, never the only copy of
+your data.
 
 ## The skeleton split
 

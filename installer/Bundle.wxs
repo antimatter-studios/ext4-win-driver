@@ -68,23 +68,19 @@
 
     <Chain>
       <!--
-        WinFsp is installed first. DetectCondition: if the registry already
-        reports a version >= the one we ship, skip. Permanent="yes" leaves
-        WinFsp installed when ext4-win-driver is uninstalled (other apps
-        may depend on it — sshfs-win, rclone, …).
-      -->
-      <!--
-        Burn auto-detects MSI installation state via the package's
-        ProductCode + Upgrade table; we don't add an explicit
-        DetectCondition here. Permanent="yes" leaves WinFsp installed
-        when ext4-win-driver is uninstalled (other apps may rely on
-        it — sshfs-win, rclone, …).
+        WinFsp is installed first. InstallCondition: skip the bundled MSI
+        when the registry already reports a version >= the one we ship,
+        and install it when WinFsp is absent or older. The `v` prefix makes
+        Burn compare the two operands as versions rather than strings.
+        Permanent="yes" leaves WinFsp installed when ext4-win-driver is
+        uninstalled (other apps may depend on it — sshfs-win, rclone, …).
       -->
       <MsiPackage
           Id="WinFsp"
           SourceFile="$(var.WinFspMsi)"
           DisplayName="WinFsp (Windows File System Proxy)"
           Description="User-mode filesystem framework — required by ext4-win-driver."
+          InstallCondition="NOT (WinFspInstalledVersion AND WinFspInstalledVersion &gt;= v$(var.WinFspVersion))"
           Vital="yes"
           Permanent="yes"
           Visible="no"

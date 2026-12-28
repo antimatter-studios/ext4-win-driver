@@ -10,7 +10,7 @@
 //! The volume is never written to: [`SliceReader`] borrows the source
 //! read-only, and [`luks::UnlockedVolume`] serves decrypted bytes from it.
 
-use std::io::IsTerminal;
+use std::io::{IsTerminal, Read};
 use std::sync::Arc;
 
 use anyhow::{bail, Context, Result};
@@ -103,6 +103,54 @@ pub fn read_passphrase(mt: &MountArgs) -> Result<Zeroizing<Vec<u8>>> {
     read_passphrase_elsewhere(mt, std::io::stdin().is_terminal())
 }
 
+/// Largest passphrase file accepted from `--luks-passphrase-file`. A
+/// passphrase is tiny compared with a disk image; bounding the read keeps
+/// an accidental path to a huge file from allocating without limit.
+const MAX_PASSPHRASE_FILE_SIZE: u64 = 1024 * 1024;
+
+/// Read a passphrase file only when it is a regular file of bounded size.
+/// Check the metadata before opening so a FIFO does not block the process,
+/// then re-check the opened handle and cap the read to defend against a
+/// path that changes between the stat and the open.
+fn read_passphrase_file(path: &std::path::Path) -> Result<Zeroizing<Vec<u8>>> {
+    let meta = std::fs::metadata(path)
+        .with_context(|| format!("reading the LUKS2 passphrase file {path:?}"))?;
+    if !meta.is_file() {
+        bail!("the LUKS2 passphrase file {path:?} is not a regular file");
+    }
+    if meta.len() > MAX_PASSPHRASE_FILE_SIZE {
+        bail!(
+            "the LUKS2 passphrase file {path:?} is larger than \
+             {MAX_PASSPHRASE_FILE_SIZE} bytes"
+        );
+    }
+    let file = std::fs::File::open(path)
+        .with_context(|| format!("reading the LUKS2 passphrase file {path:?}"))?;
+    let opened = file
+        .metadata()
+        .with_context(|| format!("reading the LUKS2 passphrase file {path:?}"))?;
+    if !opened.is_file() {
+        bail!("the LUKS2 passphrase file {path:?} is not a regular file");
+    }
+    if opened.len() > MAX_PASSPHRASE_FILE_SIZE {
+        bail!(
+            "the LUKS2 passphrase file {path:?} is larger than \
+             {MAX_PASSPHRASE_FILE_SIZE} bytes"
+        );
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_PASSPHRASE_FILE_SIZE + 1)
+        .read_to_end(&mut bytes)
+        .with_context(|| format!("reading the LUKS2 passphrase file {path:?}"))?;
+    if bytes.len() as u64 > MAX_PASSPHRASE_FILE_SIZE {
+        bail!(
+            "the LUKS2 passphrase file {path:?} is larger than \
+             {MAX_PASSPHRASE_FILE_SIZE} bytes"
+        );
+    }
+    Ok(Zeroizing::new(bytes))
+}
+
 /// The body of [`read_passphrase`], with "is there a terminal" passed in so
 /// a test can state the case instead of inheriting whatever stdin `cargo
 /// test` was given.
@@ -111,9 +159,7 @@ fn read_passphrase_elsewhere(
     stdin_is_terminal: bool,
 ) -> Result<Zeroizing<Vec<u8>>> {
     if let Some(path) = &mt.luks_passphrase_file {
-        let bytes = std::fs::read(path)
-            .with_context(|| format!("reading the LUKS2 passphrase file {path:?}"))?;
-        return Ok(Zeroizing::new(bytes));
+        return read_passphrase_file(path);
     }
     if stdin_is_terminal {
         let pass = rpassword::prompt_password("LUKS2 passphrase: ")
