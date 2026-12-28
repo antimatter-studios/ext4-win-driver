@@ -2346,8 +2346,8 @@ mod partition_geometry_tests {
         let rc = slice_write_cb(
             &ctx as *const SliceCtx as *mut c_void,
             payload_buf.as_mut_ptr() as *const c_void,
-            payload_buf.len() as u64,
             0x123,
+            payload_buf.len() as u64,
         );
         assert_eq!(rc, 0);
         assert_eq!(
@@ -2373,7 +2373,7 @@ mod partition_geometry_tests {
 
     #[test]
     fn partition_past_device_end_is_a_clean_error() {
-        let (src, part) = parse_4kn_partition(four_kn_gpt(
+        let (_src, part) = parse_4kn_partition(four_kn_gpt(
             PART_START_LBA,
             PART_START_LBA + PART_SECTORS - 1,
         ));
