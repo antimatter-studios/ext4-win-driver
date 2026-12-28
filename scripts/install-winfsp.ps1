@@ -21,12 +21,33 @@ $WinFspVersion = '2.2.26323'
 # Published SHA256 of winfsp-2.2.26323.msi in github.com/winfsp/winfsp v2.2.
 $WinFspMsiSha256 = '36ce01f9eedbbe6842b7fb4bedc79d7d4f71983e8aceb6877b46a07b331c7e19'
 
+function Get-WinFspVersion {
+    param([string]$Dir, $Props)
+    $version = [string]$Props.Version
+    if ($version) {
+        return $version
+    }
+    # The WinFsp MSI writes InstallDir to the registry but not always a
+    # Version value, so fall back to the version resource of the installed
+    # WinFsp DLL (for example 2.2.26323.ada6de1).
+    $dlls = @(Get-ChildItem -LiteralPath (Join-Path $Dir 'bin') -Filter 'winfsp-*.dll' -ErrorAction SilentlyContinue)
+    foreach ($dll in $dlls) {
+        $info = $dll.VersionInfo
+        $fileVersion = if ($info.FileVersion) { $info.FileVersion } else { $info.ProductVersion }
+        if ($fileVersion) {
+            return ([string]$fileVersion).Trim()
+        }
+    }
+    return ''
+}
+
 function Find-WinFsp {
     foreach ($key in 'HKLM:\SOFTWARE\WOW6432Node\WinFsp', 'HKLM:\SOFTWARE\WinFsp') {
         $props = Get-ItemProperty -Path $key -ErrorAction SilentlyContinue
         $dir = $props.InstallDir
         if ($dir -and (Test-Path -LiteralPath (Join-Path $dir 'inc\winfsp\winfsp.h'))) {
-            return @{ Dir = $dir; Version = $props.Version; Key = $key }
+            $version = Get-WinFspVersion -Dir $dir -Props $props
+            return @{ Dir = $dir; Version = $version; Key = $key }
         }
     }
     return $null
