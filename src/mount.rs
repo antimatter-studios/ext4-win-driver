@@ -332,6 +332,11 @@ fn build_security_descriptor(
         &SID_SYSTEM
     };
 
+    let group_sid: &[u8] = if gid == 0 {
+        &SID_ADMINISTRATORS
+    } else {
+        &SID_AUTHENTICATED_USERS
+    };
     let mut aces: Vec<(u32, Vec<u8>)> = vec![
         (FILE_ALL_ACCESS, SID_SYSTEM.to_vec()),
         (FILE_ALL_ACCESS, SID_ADMINISTRATORS.to_vec()),
@@ -341,11 +346,6 @@ fn build_security_descriptor(
         aces.push((owner_rights, selected_owner.to_vec()));
     }
     let group_rights = mode_class_rights(mode, 1, is_dir);
-    let group_sid: &[u8] = if gid == 0 {
-        &SID_ADMINISTRATORS
-    } else {
-        &SID_AUTHENTICATED_USERS
-    };
     if group_rights != 0 && group_sid != selected_owner {
         aces.push((group_rights, group_sid.to_vec()));
     }
@@ -354,18 +354,24 @@ fn build_security_descriptor(
         aces.push((other_rights, SID_EVERYONE.to_vec()));
     }
 
-    let owner_off = SD_HEADER_LEN;
-    let dacl_off = align4(owner_off + selected_owner.len());
     let dacl_len: usize = 8 + aces.iter().map(|(_, sid)| 8 + sid.len()).sum::<usize>();
-    let mut sd = vec![0u8; dacl_off + dacl_len];
+    // Windows lays a self-relative descriptor out with the ACLs first and the
+    // owner/group SIDs after them (MS-DTYP 2.4.6 Appendix B note 72); put the
+    // DACL at the header boundary and the owner after it.
+    let dacl_off = SD_HEADER_LEN;
+    let owner_off = align4(dacl_off + dacl_len);
+    let group_off = align4(owner_off + selected_owner.len());
+    let mut sd = vec![0u8; group_off + group_sid.len()];
     sd[0] = 1;
     sd[2..4]
         .copy_from_slice(&(SE_SELF_RELATIVE | SE_DACL_PRESENT | SE_DACL_PROTECTED).to_le_bytes());
     sd[4..8].copy_from_slice(&(owner_off as u32).to_le_bytes());
+    sd[8..12].copy_from_slice(&(group_off as u32).to_le_bytes());
     sd[16..20].copy_from_slice(&(dacl_off as u32).to_le_bytes());
     sd[owner_off..owner_off + selected_owner.len()].copy_from_slice(selected_owner);
+    sd[group_off..group_off + group_sid.len()].copy_from_slice(group_sid);
 
-    let d = &mut sd[dacl_off..];
+    let d = &mut sd[dacl_off..dacl_off + dacl_len];
     d[0] = 2;
     d[2..4].copy_from_slice(&(dacl_len as u16).to_le_bytes());
     d[4..6].copy_from_slice(&(aces.len() as u16).to_le_bytes());
@@ -1443,9 +1449,14 @@ mod winfsp_adapter {
             }
             let sd = self.security_descriptor_for(&attr);
             if let Some(buf) = security_descriptor {
-                let n = buf.len().min(sd.len());
-                unsafe {
-                    std::ptr::copy_nonoverlapping(sd.as_ptr(), buf.as_mut_ptr() as *mut u8, n);
+                if buf.len() >= sd.len() {
+                    unsafe {
+                        std::ptr::copy_nonoverlapping(
+                            sd.as_ptr(),
+                            buf.as_mut_ptr() as *mut u8,
+                            sd.len(),
+                        );
+                    }
                 }
             }
             Ok(FileSecurity {
@@ -1463,9 +1474,15 @@ mod winfsp_adapter {
             let attr = context.attr.lock().unwrap();
             let sd = self.security_descriptor_for(&attr);
             if let Some(buf) = security_descriptor {
-                let n = buf.len().min(sd.len());
+                if buf.len() < sd.len() {
+                    return Err(STATUS_BUFFER_OVERFLOW.into());
+                }
                 unsafe {
-                    std::ptr::copy_nonoverlapping(sd.as_ptr(), buf.as_mut_ptr() as *mut u8, n);
+                    std::ptr::copy_nonoverlapping(
+                        sd.as_ptr(),
+                        buf.as_mut_ptr() as *mut u8,
+                        sd.len(),
+                    );
                 }
             }
             Ok(sd.len() as u64)
