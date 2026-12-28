@@ -118,6 +118,26 @@ fn winfsp_access_control_uses_real_descriptors_and_enforces_access() {
 }
 
 #[test]
+fn handles_are_keyed_by_inode_and_generation_with_delete_disposition() {
+    for api in [
+        "fs_ext4_lookup_at",
+        "fs_ext4_stat_ino",
+        "fs_ext4_pread_ino",
+        "fs_ext4_pwrite_ino",
+        "fs_ext4_truncate_ino",
+        "fs_ext4_unlink_at",
+        "fs_ext4_rmdir_at",
+        "fs_ext4_rename_at",
+    ] {
+        assert!(MOUNT_RS.contains(api), "handles must use {api}");
+    }
+    assert!(
+        MOUNT_RS.contains("generation") && MOUNT_RS.contains("delete_pending"),
+        "handles must store generation and delete disposition"
+    );
+}
+
+#[test]
 fn preload_winfsp_dll_calls_the_parent_module_helper_by_path() {
     let start = MOUNT_RS
         .find("fn preload_winfsp_dll()")

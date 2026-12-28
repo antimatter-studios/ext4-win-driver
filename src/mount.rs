@@ -1063,6 +1063,7 @@ mod winfsp_adapter {
     use std::ffi::{c_void, CString};
     use std::os::windows::ffi::OsStrExt;
     use std::path::PathBuf;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Mutex;
     use widestring::U16CStr;
     use windows::Win32::Foundation::{
@@ -1336,18 +1337,24 @@ mod winfsp_adapter {
         Some(unsafe { std::slice::from_raw_parts(tu.User.Sid as *const u8, len) }.to_vec())
     }
 
-    /// Per-open file handle state.
+    /// Per-open file handle state, keyed by the ext4 inode + generation
+    /// rather than a path, so rename/recreate cannot redirect I/O.
     pub struct Ext4FileContext {
         pub inode: u32,
-        /// Path at open time. WinFsp gives a `file_name` to `cleanup` for
-        /// the deletion case so we don't strictly need this for delete,
-        /// but it's how `read`, `write`, etc. address the file in the C
-        /// ABI (which is path-keyed, not handle-keyed).
+        pub generation: u32,
+        /// Parent directory identity and entry name for deletion/rename.
+        pub parent: Mutex<(u32, u32)>,
+        pub entry_name: Mutex<Vec<u8>>,
+        /// Best-effort path for the path-only xattr ABI and directory
+        /// listing; not used for file I/O or deletion.
         pub unix_path: Mutex<String>,
         pub is_dir: bool,
+        pub is_symlink: bool,
         /// Cached size — used as a cheap fast path for reads beyond EOF.
         /// Refreshed by `get_file_info`. Stale-tolerant.
         pub size: Mutex<u64>,
+        /// Delete disposition set by set_delete and consumed by cleanup.
+        pub delete_pending: AtomicBool,
         /// Cached when the open call comes in; refreshed on get_file_info.
         attr: Mutex<fs_ext4_attr_t>,
     }
@@ -1356,6 +1363,121 @@ mod winfsp_adapter {
         fn unix_path(&self) -> String {
             self.unix_path.lock().unwrap().clone()
         }
+        fn entry_name(&self) -> Vec<u8> {
+            self.entry_name.lock().unwrap().clone()
+        }
+        fn set_parent_entry(&self, parent_ino: u32, parent_generation: u32, name: Vec<u8>) {
+            *self.parent.lock().unwrap() = (parent_ino, parent_generation);
+            *self.entry_name.lock().unwrap() = name;
+        }
+        fn parent_entry(&self) -> (u32, u32, Vec<u8>) {
+            let (p, g) = *self.parent.lock().unwrap();
+            (p, g, self.entry_name())
+        }
+    }
+
+    /// Resolved directory entry identity.
+    struct Entry {
+        parent_ino: u32,
+        parent_generation: u32,
+        name: Vec<u8>,
+        attr: fs_ext4_attr_t,
+    }
+
+    /// Walk `unix_path` component by component using inode lookups.
+    fn resolve_entry(fs: *mut fs_ext4_fs_t, unix_path: &str) -> FspResult<Entry> {
+        let mut root: fs_ext4_attr_t = unsafe { std::mem::zeroed() };
+        if unsafe { fs_ext4_stat_ino(fs, 2, FS_EXT4_GEN_ANY, &mut root) } != 0 {
+            return Err(errno_to_status(unsafe { fs_ext4_last_errno() }).into());
+        }
+        let parts: Vec<&str> = unix_path.split('/').filter(|p| !p.is_empty()).collect();
+        if parts.is_empty() {
+            return Ok(Entry {
+                parent_ino: 2,
+                parent_generation: root.generation,
+                name: Vec::new(),
+                attr: root,
+            });
+        }
+        let mut dir_ino = 2u32;
+        let mut dir_gen = root.generation;
+        let mut last: Option<(u32, u32, Vec<u8>, fs_ext4_attr_t)> = None;
+        for (i, part) in parts.iter().enumerate() {
+            let mut attr: fs_ext4_attr_t = unsafe { std::mem::zeroed() };
+            let rc = unsafe {
+                fs_ext4_lookup_at(
+                    fs,
+                    dir_ino,
+                    dir_gen,
+                    part.as_ptr() as *const std::os::raw::c_char,
+                    part.len(),
+                    &mut attr,
+                )
+            };
+            if rc != 0 {
+                return Err(errno_to_status(unsafe { fs_ext4_last_errno() }).into());
+            }
+            if i + 1 == parts.len() {
+                last = Some((dir_ino, dir_gen, part.as_bytes().to_vec(), attr));
+            } else {
+                if !matches!(attr.file_type, fs_ext4_file_type_t::Dir) {
+                    return Err(STATUS_NOT_A_DIRECTORY.into());
+                }
+                dir_ino = attr.inode;
+                dir_gen = attr.generation;
+            }
+        }
+        let (parent_ino, parent_generation, name, attr) = last.unwrap();
+        Ok(Entry {
+            parent_ino,
+            parent_generation,
+            name,
+            attr,
+        })
+    }
+
+    /// Resolve the parent directory and final component name for a path
+    /// whose final entry may not exist yet.
+    fn resolve_parent(fs: *mut fs_ext4_fs_t, unix_path: &str) -> FspResult<(u32, u32, Vec<u8>)> {
+        let trimmed = unix_path.trim_matches('/');
+        if trimmed.is_empty() {
+            return Err(STATUS_INVALID_PARAMETER.into());
+        }
+        let (parent_path, name) = match trimmed.rfind('/') {
+            Some(idx) => (&trimmed[..idx], &trimmed[idx + 1..]),
+            None => ("", trimmed),
+        };
+        if name.is_empty() || name.contains('\0') {
+            return Err(STATUS_INVALID_PARAMETER.into());
+        }
+        let mut root: fs_ext4_attr_t = unsafe { std::mem::zeroed() };
+        if unsafe { fs_ext4_stat_ino(fs, 2, FS_EXT4_GEN_ANY, &mut root) } != 0 {
+            return Err(errno_to_status(unsafe { fs_ext4_last_errno() }).into());
+        }
+        let mut ino = 2u32;
+        let mut gen = root.generation;
+        for part in parent_path.split('/').filter(|p| !p.is_empty()) {
+            let mut attr: fs_ext4_attr_t = unsafe { std::mem::zeroed() };
+            let rc = unsafe {
+                fs_ext4_lookup_at(
+                    fs,
+                    ino,
+                    gen,
+                    part.as_ptr() as *const std::os::raw::c_char,
+                    part.len(),
+                    &mut attr,
+                )
+            };
+            if rc != 0 {
+                return Err(errno_to_status(unsafe { fs_ext4_last_errno() }).into());
+            }
+            if !matches!(attr.file_type, fs_ext4_file_type_t::Dir) {
+                return Err(STATUS_NOT_A_DIRECTORY.into());
+            }
+            ino = attr.inode;
+            gen = attr.generation;
+        }
+        Ok((ino, gen, name.as_bytes().to_vec()))
     }
 
     /// Filesystem-wide context shared across all WinFsp callbacks.
@@ -1471,7 +1593,13 @@ mod winfsp_adapter {
             context: &Self::FileContext,
             security_descriptor: Option<&mut [c_void]>,
         ) -> FspResult<u64> {
-            let attr = context.attr.lock().unwrap();
+            let mut attr: fs_ext4_attr_t = unsafe { std::mem::zeroed() };
+            if unsafe {
+                fs_ext4_stat_ino(self.mount.fs, context.inode, context.generation, &mut attr)
+            } != 0
+            {
+                return Err(errno_to_status(unsafe { fs_ext4_last_errno() }).into());
+            }
             let sd = self.security_descriptor_for(&attr);
             if let Some(buf) = security_descriptor {
                 if buf.len() < sd.len() {
@@ -1497,20 +1625,33 @@ mod winfsp_adapter {
         ) -> FspResult<Self::FileContext> {
             let initial_path =
                 winpath_to_unix(file_name).map_err(|_| STATUS_OBJECT_NAME_NOT_FOUND)?;
-            // Follow symlinks so the context records the resolved path; reads and
-            // writes then operate on the actual file inode, not the symlink inode.
-            let (resolved_path, attr) = stat_path_resolved(self.mount.fs, &initial_path)?;
-            let is_dir = matches!(attr.file_type, fs_ext4_file_type_t::Dir);
-            if !super::check_requested_access(granted_access, attr.mode, is_dir) {
+            let entry = resolve_entry(self.mount.fs, &initial_path)?;
+            let is_symlink = matches!(entry.attr.file_type, fs_ext4_file_type_t::Symlink);
+            // Preserve the opened entry's parent/name for deletion, while I/O
+            // resolves through its inode/generation (following a symlink only
+            // for I/O, never for unlinking the link itself).
+            let (resolved_path, io_attr) = if is_symlink {
+                let (p, a) = stat_path_resolved(self.mount.fs, &initial_path)?;
+                (p, a)
+            } else {
+                (initial_path.clone(), entry.attr)
+            };
+            let is_dir = matches!(io_attr.file_type, fs_ext4_file_type_t::Dir);
+            if !super::check_requested_access(granted_access, io_attr.mode, is_dir) {
                 return Err(STATUS_ACCESS_DENIED.into());
             }
-            populate_file_info(&attr, file_info.as_mut());
+            populate_file_info(&io_attr, file_info.as_mut());
             Ok(Ext4FileContext {
-                inode: attr.inode,
+                inode: io_attr.inode,
+                generation: io_attr.generation,
+                parent: Mutex::new((entry.parent_ino, entry.parent_generation)),
+                entry_name: Mutex::new(entry.name),
                 unix_path: Mutex::new(resolved_path),
-                is_dir: matches!(attr.file_type, fs_ext4_file_type_t::Dir),
-                size: Mutex::new(attr.size),
-                attr: Mutex::new(attr),
+                is_dir,
+                is_symlink,
+                size: Mutex::new(io_attr.size),
+                delete_pending: AtomicBool::new(false),
+                attr: Mutex::new(io_attr),
             })
         }
 
@@ -1523,10 +1664,16 @@ mod winfsp_adapter {
             context: &Self::FileContext,
             file_info: &mut FileInfo,
         ) -> FspResult<()> {
-            let path = context.unix_path();
-            let attr = stat_path(self.mount.fs, &path)?;
+            let mut attr: fs_ext4_attr_t = unsafe { std::mem::zeroed() };
+            if unsafe {
+                fs_ext4_stat_ino(self.mount.fs, context.inode, context.generation, &mut attr)
+            } != 0
+            {
+                return Err(errno_to_status(unsafe { fs_ext4_last_errno() }).into());
+            }
             populate_file_info(&attr, file_info);
             // Probe xattr presence so Windows issues QueryEa when EAs exist.
+            let path = context.unix_path();
             if let Ok(cp) = CString::new(path.as_str()) {
                 let n = unsafe {
                     fs_ext4_listxattr(self.mount.fs, cp.as_ptr(), std::ptr::null_mut(), 0)
@@ -1539,7 +1686,6 @@ mod winfsp_adapter {
             *context.attr.lock().unwrap() = attr;
             Ok(())
         }
-
         fn read(
             &self,
             context: &Self::FileContext,
@@ -1553,13 +1699,11 @@ mod winfsp_adapter {
             if offset >= cur_size {
                 return Err(STATUS_END_OF_FILE.into());
             }
-            let path = context.unix_path();
-            let cp = CString::new(path)
-                .map_err(|_| windows::core::Error::from(STATUS_OBJECT_NAME_NOT_FOUND))?;
             let n = unsafe {
-                fs_ext4_read_file(
+                fs_ext4_pread_ino(
                     self.mount.fs,
-                    cp.as_ptr(),
+                    context.inode,
+                    context.generation,
                     buffer.as_mut_ptr() as *mut c_void,
                     offset,
                     buffer.len() as u64,
@@ -1571,7 +1715,6 @@ mod winfsp_adapter {
             }
             Ok(n as u32)
         }
-
         fn read_directory(
             &self,
             context: &Self::FileContext,
@@ -1646,6 +1789,7 @@ mod winfsp_adapter {
             let unix_path = winpath_to_unix(file_name).map_err(|_| STATUS_OBJECT_NAME_NOT_FOUND)?;
             let cp = CString::new(unix_path.as_str())
                 .map_err(|_| windows::core::Error::from(STATUS_OBJECT_NAME_NOT_FOUND))?;
+            let (parent_ino, parent_gen, entry_name) = resolve_parent(self.mount.fs, &unix_path)?;
 
             // POSIX permission bits — Windows doesn't supply mode_t, so
             // we mint sensible defaults: 0o755 for dirs, 0o644 for files.
@@ -1673,12 +1817,31 @@ mod winfsp_adapter {
                 return Err(STATUS_ACCESS_DENIED.into());
             }
 
-            let ino = if is_dir {
-                unsafe { fs_ext4_mkdir(self.mount.fs, cp.as_ptr(), mode) }
-            } else {
-                unsafe { fs_ext4_create(self.mount.fs, cp.as_ptr(), mode) }
+            let mut attr: fs_ext4_attr_t = unsafe { std::mem::zeroed() };
+            let rc = unsafe {
+                if is_dir {
+                    fs_ext4_mkdir_at(
+                        self.mount.fs,
+                        parent_ino,
+                        parent_gen,
+                        entry_name.as_ptr() as *const std::os::raw::c_char,
+                        entry_name.len(),
+                        mode,
+                        &mut attr,
+                    )
+                } else {
+                    fs_ext4_create_at(
+                        self.mount.fs,
+                        parent_ino,
+                        parent_gen,
+                        entry_name.as_ptr() as *const std::os::raw::c_char,
+                        entry_name.len(),
+                        mode,
+                        &mut attr,
+                    )
+                }
             };
-            if ino == 0 {
+            if rc != 0 {
                 let errno = unsafe { fs_ext4_last_errno() };
                 return Err(errno_to_status(errno).into());
             }
@@ -1690,7 +1853,6 @@ mod winfsp_adapter {
                 }
             }
 
-            let attr = stat_path(self.mount.fs, &unix_path)?;
             if let Some(bytes) = supplied_sd {
                 self.security_descriptors
                     .lock()
@@ -1700,9 +1862,14 @@ mod winfsp_adapter {
             populate_file_info(&attr, file_info.as_mut());
             Ok(Ext4FileContext {
                 inode: attr.inode,
+                generation: attr.generation,
+                parent: Mutex::new((parent_ino, parent_gen)),
+                entry_name: Mutex::new(entry_name),
                 unix_path: Mutex::new(unix_path),
                 is_dir,
+                is_symlink: false,
                 size: Mutex::new(attr.size),
+                delete_pending: AtomicBool::new(false),
                 attr: Mutex::new(attr),
             })
         }
@@ -1720,14 +1887,16 @@ mod winfsp_adapter {
             if context.is_dir {
                 return Err(STATUS_FILE_IS_A_DIRECTORY.into());
             }
-            let path = context.unix_path();
-            let cp = CString::new(path.as_str())
-                .map_err(|_| windows::core::Error::from(STATUS_OBJECT_NAME_NOT_FOUND))?;
-
             // Re-stat so we have an authoritative current size; the
             // `context.size` cache can lag if the file was mutated via
             // another handle on the same volume.
-            let attr = stat_path(self.mount.fs, &path)?;
+            let mut attr: fs_ext4_attr_t = unsafe { std::mem::zeroed() };
+            if unsafe {
+                fs_ext4_stat_ino(self.mount.fs, context.inode, context.generation, &mut attr)
+            } != 0
+            {
+                return Err(errno_to_status(unsafe { fs_ext4_last_errno() }).into());
+            }
             let cur_size = attr.size;
 
             // Resolve effective offset + accepted byte count.
@@ -1755,9 +1924,10 @@ mod winfsp_adapter {
             // existing ones; sparse holes between `cur_size` and
             // `eff_offset` (from writing past EOF) stay sparse.
             let rc = unsafe {
-                fs_ext4_pwrite(
+                fs_ext4_pwrite_ino(
                     self.mount.fs,
-                    cp.as_ptr(),
+                    context.inode,
+                    context.generation,
                     buffer.as_ptr() as *const c_void,
                     accept_len,
                     eff_offset,
@@ -1769,13 +1939,18 @@ mod winfsp_adapter {
             }
 
             // Refresh size + attrs for the caller.
-            let attr2 = stat_path(self.mount.fs, &path)?;
+            let mut attr2: fs_ext4_attr_t = unsafe { std::mem::zeroed() };
+            if unsafe {
+                fs_ext4_stat_ino(self.mount.fs, context.inode, context.generation, &mut attr2)
+            } != 0
+            {
+                return Err(errno_to_status(unsafe { fs_ext4_last_errno() }).into());
+            }
             populate_file_info(&attr2, file_info);
             *context.size.lock().unwrap() = attr2.size;
             *context.attr.lock().unwrap() = attr2;
             Ok(accept_len as u32)
         }
-
         fn set_file_size(
             &self,
             context: &Self::FileContext,
@@ -1787,21 +1962,25 @@ mod winfsp_adapter {
             if context.is_dir {
                 return Err(STATUS_FILE_IS_A_DIRECTORY.into());
             }
-            let path = context.unix_path();
-            let cp = CString::new(path.as_str())
-                .map_err(|_| windows::core::Error::from(STATUS_OBJECT_NAME_NOT_FOUND))?;
-            let rc = unsafe { fs_ext4_truncate(self.mount.fs, cp.as_ptr(), new_size) };
+            let rc = unsafe {
+                fs_ext4_truncate_ino(self.mount.fs, context.inode, context.generation, new_size)
+            };
             if rc != 0 {
                 let errno = unsafe { fs_ext4_last_errno() };
                 return Err(errno_to_status(errno).into());
             }
-            let attr = stat_path(self.mount.fs, &path)?;
+            let mut attr: fs_ext4_attr_t = unsafe { std::mem::zeroed() };
+            if unsafe {
+                fs_ext4_stat_ino(self.mount.fs, context.inode, context.generation, &mut attr)
+            } != 0
+            {
+                return Err(errno_to_status(unsafe { fs_ext4_last_errno() }).into());
+            }
             populate_file_info(&attr, file_info);
             *context.size.lock().unwrap() = attr.size;
             *context.attr.lock().unwrap() = attr;
             Ok(())
         }
-
         fn overwrite(
             &self,
             context: &Self::FileContext,
@@ -1818,21 +1997,25 @@ mod winfsp_adapter {
             if context.is_dir {
                 return Err(STATUS_FILE_IS_A_DIRECTORY.into());
             }
-            let path = context.unix_path();
-            let cp = CString::new(path.as_str())
-                .map_err(|_| windows::core::Error::from(STATUS_OBJECT_NAME_NOT_FOUND))?;
-            let rc = unsafe { fs_ext4_truncate(self.mount.fs, cp.as_ptr(), 0) };
+            let rc = unsafe {
+                fs_ext4_truncate_ino(self.mount.fs, context.inode, context.generation, 0)
+            };
             if rc != 0 {
                 let errno = unsafe { fs_ext4_last_errno() };
                 return Err(errno_to_status(errno).into());
             }
-            let attr = stat_path(self.mount.fs, &path)?;
+            let mut attr: fs_ext4_attr_t = unsafe { std::mem::zeroed() };
+            if unsafe {
+                fs_ext4_stat_ino(self.mount.fs, context.inode, context.generation, &mut attr)
+            } != 0
+            {
+                return Err(errno_to_status(unsafe { fs_ext4_last_errno() }).into());
+            }
             populate_file_info(&attr, file_info);
             *context.size.lock().unwrap() = attr.size;
             *context.attr.lock().unwrap() = attr;
             Ok(())
         }
-
         fn set_basic_info(
             &self,
             context: &Self::FileContext,
@@ -1850,9 +2033,6 @@ mod winfsp_adapter {
             // residue (the C ABI accepts nsec but the underlying inode
             // only persists it when i_extra_isize covers it; for v1 we
             // pass 0).
-            let path = context.unix_path();
-            let cp = CString::new(path.as_str())
-                .map_err(|_| windows::core::Error::from(STATUS_OBJECT_NAME_NOT_FOUND))?;
             // A zero FILETIME is WinFsp's "leave unchanged", and the
             // only input `filetime_to_unix` reports as having no
             // timestamp. Everything else converts, including dates
@@ -1867,9 +2047,10 @@ mod winfsp_adapter {
                 .unwrap_or((TIME_UNCHANGED, 0));
             if atime_sec != TIME_UNCHANGED || mtime_sec != TIME_UNCHANGED {
                 let rc = unsafe {
-                    fs_ext4_utimens(
+                    fs_ext4_utimens_ino(
                         self.mount.fs,
-                        cp.as_ptr(),
+                        context.inode,
+                        context.generation,
                         atime_sec,
                         atime_nsec,
                         mtime_sec,
@@ -1896,7 +2077,13 @@ mod winfsp_adapter {
             const INVALID_FILE_ATTRIBUTES: u32 = 0xFFFF_FFFF;
             if file_attributes != 0 && file_attributes != INVALID_FILE_ATTRIBUTES {
                 // Need current mode to detect the no-op case; stat now.
-                let cur = stat_path(self.mount.fs, &path)?;
+                let mut cur: fs_ext4_attr_t = unsafe { std::mem::zeroed() };
+                if unsafe {
+                    fs_ext4_stat_ino(self.mount.fs, context.inode, context.generation, &mut cur)
+                } != 0
+                {
+                    return Err(errno_to_status(unsafe { fs_ext4_last_errno() }).into());
+                }
                 let want_ro = file_attributes & FILE_ATTRIBUTE_READONLY.0 != 0;
                 let is_ro = (cur.mode & 0o222) == 0;
                 if want_ro != is_ro {
@@ -1905,7 +2092,14 @@ mod winfsp_adapter {
                     } else {
                         cur.mode | 0o222
                     };
-                    let rc = unsafe { fs_ext4_chmod(self.mount.fs, cp.as_ptr(), new_mode) };
+                    let rc = unsafe {
+                        fs_ext4_chmod_ino(
+                            self.mount.fs,
+                            context.inode,
+                            context.generation,
+                            new_mode,
+                        )
+                    };
                     if rc != 0 {
                         let errno = unsafe { fs_ext4_last_errno() };
                         return Err(errno_to_status(errno).into());
@@ -1913,12 +2107,17 @@ mod winfsp_adapter {
                 }
             }
 
-            let attr = stat_path(self.mount.fs, &path)?;
+            let mut attr: fs_ext4_attr_t = unsafe { std::mem::zeroed() };
+            if unsafe {
+                fs_ext4_stat_ino(self.mount.fs, context.inode, context.generation, &mut attr)
+            } != 0
+            {
+                return Err(errno_to_status(unsafe { fs_ext4_last_errno() }).into());
+            }
             populate_file_info(&attr, file_info);
             *context.attr.lock().unwrap() = attr;
             Ok(())
         }
-
         fn rename(
             &self,
             context: &Self::FileContext,
@@ -1933,55 +2132,85 @@ mod winfsp_adapter {
             // it through to `fs_ext4_rename2` via the REPLACE flag.
             let src = winpath_to_unix(file_name).map_err(|_| STATUS_OBJECT_NAME_NOT_FOUND)?;
             let dst = winpath_to_unix(new_file_name).map_err(|_| STATUS_OBJECT_NAME_NOT_FOUND)?;
-            let csrc = CString::new(src.as_str())
-                .map_err(|_| windows::core::Error::from(STATUS_OBJECT_NAME_NOT_FOUND))?;
-            let cdst = CString::new(dst.as_str())
-                .map_err(|_| windows::core::Error::from(STATUS_OBJECT_NAME_NOT_FOUND))?;
+            let (s_ino, s_gen, s_name) = resolve_parent(self.mount.fs, &src)?;
+            let (d_ino, d_gen, d_name) = resolve_parent(self.mount.fs, &dst)?;
             let flags = if replace_if_exists {
                 FS_EXT4_RENAME_REPLACE
             } else {
                 0
             };
-            let rc = unsafe { fs_ext4_rename2(self.mount.fs, csrc.as_ptr(), cdst.as_ptr(), flags) };
+            let rc = unsafe {
+                fs_ext4_rename_at(
+                    self.mount.fs,
+                    s_ino,
+                    s_gen,
+                    s_name.as_ptr() as *const std::os::raw::c_char,
+                    s_name.len(),
+                    d_ino,
+                    d_gen,
+                    d_name.as_ptr() as *const std::os::raw::c_char,
+                    d_name.len(),
+                    flags,
+                )
+            };
             if rc != 0 {
                 let errno = unsafe { fs_ext4_last_errno() };
                 return Err(errno_to_status(errno).into());
             }
-            // Update the open handle's path so subsequent ops resolve the
-            // moved file correctly.
+            // Update this handle's parent/entry identity. Other handles keep
+            // their inode/generation and continue to address the same file.
+            context.set_parent_entry(d_ino, d_gen, d_name);
             *context.unix_path.lock().unwrap() = dst;
             Ok(())
         }
-
         fn set_delete(
             &self,
-            _context: &Self::FileContext,
-            _file_name: &U16CStr,
-            _delete_file: bool,
+            context: &Self::FileContext,
+            file_name: &U16CStr,
+            delete_file: bool,
         ) -> FspResult<()> {
-            self.ensure_writable()
+            self.ensure_writable()?;
+            if let Ok(path) = winpath_to_unix(file_name) {
+                if let Ok((p, g, n)) = resolve_parent(self.mount.fs, &path) {
+                    context.set_parent_entry(p, g, n);
+                    *context.unix_path.lock().unwrap() = path;
+                }
+            }
+            context.delete_pending.store(delete_file, Ordering::SeqCst);
+            Ok(())
         }
-
-        fn cleanup(&self, context: &Self::FileContext, _file_name: Option<&U16CStr>, flags: u32) {
-            if flags & FSP_CLEANUP_DELETE == 0 {
+        fn cleanup(&self, context: &Self::FileContext, file_name: Option<&U16CStr>, flags: u32) {
+            let delete =
+                flags & FSP_CLEANUP_DELETE != 0 || context.delete_pending.load(Ordering::SeqCst);
+            if !delete || !self.mount.writable {
                 return;
             }
-            if !self.mount.writable {
-                return;
-            }
-            let path = context.unix_path();
-            let Ok(cp) = CString::new(path.as_str()) else {
-                return;
-            };
-            // No way to report failure from cleanup — Windows interface
-            // limitation. Best effort.
-            let _ = if context.is_dir {
-                unsafe { fs_ext4_rmdir(self.mount.fs, cp.as_ptr()) }
+            let (parent_ino, parent_gen, name) = if let Some(fname) = file_name {
+                if let Ok(path) = winpath_to_unix(fname) {
+                    match resolve_parent(self.mount.fs, &path) {
+                        Ok((p, g, n)) => (p, g, n),
+                        Err(_) => context.parent_entry(),
+                    }
+                } else {
+                    context.parent_entry()
+                }
             } else {
-                unsafe { fs_ext4_unlink(self.mount.fs, cp.as_ptr()) }
+                context.parent_entry()
+            };
+            if name.is_empty() {
+                return;
+            }
+            let name_ptr = name.as_ptr() as *const std::os::raw::c_char;
+            let _ = if context.is_dir {
+                unsafe {
+                    fs_ext4_rmdir_at(self.mount.fs, parent_ino, parent_gen, name_ptr, name.len())
+                }
+            } else {
+                unsafe {
+                    fs_ext4_unlink_at(self.mount.fs, parent_ino, parent_gen, name_ptr, name.len())
+                }
             };
         }
-
         fn flush(
             &self,
             _context: Option<&Self::FileContext>,
@@ -1994,15 +2223,16 @@ mod winfsp_adapter {
             // refresh `file_info` if a context is provided so WinFsp
             // gets up-to-date metadata after a flush.
             if let Some(ctx) = _context {
-                let path = ctx.unix_path();
-                if let Ok(attr) = stat_path(self.mount.fs, &path) {
+                let mut attr: fs_ext4_attr_t = unsafe { std::mem::zeroed() };
+                if unsafe { fs_ext4_stat_ino(self.mount.fs, ctx.inode, ctx.generation, &mut attr) }
+                    == 0
+                {
                     populate_file_info(&attr, file_info);
                     *ctx.attr.lock().unwrap() = attr;
                 }
             }
             Ok(())
         }
-
         fn set_security(
             &self,
             _context: &Self::FileContext,
@@ -2155,7 +2385,11 @@ mod winfsp_adapter {
             apply_ea_buffer(self.mount.fs, &cp, buffer)?;
 
             // Refresh file_info after EA mutation.
-            if let Ok(attr) = stat_path(self.mount.fs, &path) {
+            let mut attr: fs_ext4_attr_t = unsafe { std::mem::zeroed() };
+            if unsafe {
+                fs_ext4_stat_ino(self.mount.fs, context.inode, context.generation, &mut attr)
+            } == 0
+            {
                 populate_file_info(&attr, file_info);
                 *context.attr.lock().unwrap() = attr;
             } else {
