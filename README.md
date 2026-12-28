@@ -153,6 +153,14 @@ On a read-write mount they can also change those files. Keep the default
 read-only auto-mount unless you trust every local Windows user with the
 mounted filesystem.
 
+Extended attributes (xattrs) are exposed with their full Linux names
+(for example `user.color`, `security.capability`, `trusted.*`,
+`system.posix_acl_*`). Reads and listings show every namespace, but
+unprivileged callers may only create, replace or remove `user.*`
+attributes; mutations in `security.*`, `trusted.*` and `system.*` require
+an elevated process (an administrator token). The CLI `setxattr` and
+`removexattr` commands follow the same rule.
+
 Watch mode (foreground variant of the service, useful for dev / debugging):
 
 ```

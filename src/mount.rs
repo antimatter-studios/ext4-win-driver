@@ -61,6 +61,92 @@ struct Region {
     kind: String,
 }
 
+/// Resolve partition `part_n`'s byte offset and length within a device of
+/// `device_size` bytes, using the logical sector size recorded on `p`.
+///
+/// Every multiplication and addition is checked: an adversarial partition
+/// table whose LBA or sector count overflows `u64`, or whose end lies past
+/// the device, is refused with an error instead of wrapping or panicking.
+fn partition_byte_range(
+    p: &partition::Partition,
+    part_n: usize,
+    device_size: u64,
+) -> Result<(u64, u64)> {
+    if p.sector_size == 0 || !p.sector_size.is_power_of_two() {
+        bail!(
+            "partition {part_n} has implausible logical sector size: {}",
+            p.sector_size
+        );
+    }
+    let base = p
+        .start_lba
+        .checked_mul(p.sector_size)
+        .ok_or_else(|| anyhow!("partition {part_n} start offset overflows u64"))?;
+    let len = p
+        .num_sectors
+        .checked_mul(p.sector_size)
+        .ok_or_else(|| anyhow!("partition {part_n} length overflows u64"))?;
+    let end = base
+        .checked_add(len)
+        .ok_or_else(|| anyhow!("partition {part_n} end offset overflows u64"))?;
+    if end > device_size {
+        bail!(
+            "partition {part_n} extends past device end: {end} > {device_size} bytes"
+        );
+    }
+    Ok((base, len))
+}
+
+/// Whether a caller with the given elevation may set or remove the xattr
+/// named `name`.
+///
+/// Unprivileged callers are restricted to the `user.*` namespace so a
+/// Windows user cannot rewrite attributes Linux interprets with elevated
+/// trust (`security.*`, `trusted.*`, POSIX ACLs under `system.*`). An
+/// elevated process may mutate any namespace.
+pub(crate) fn ea_mutation_allowed(name: &str, elevated: bool) -> bool {
+    elevated || name.starts_with("user.")
+}
+
+/// Whether the current process runs with an elevated Windows token.
+///
+/// The non-Windows host build is the CLI convenience path, not the WinFsp
+/// mount surface; it has no Windows token to inspect, so it is left
+/// unrestricted.
+#[cfg(windows)]
+pub(crate) fn process_is_elevated() -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::Security::{
+        GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY,
+    };
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    unsafe {
+        let mut token: HANDLE = std::ptr::null_mut();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+            return false;
+        }
+        let mut elevation = TOKEN_ELEVATION {
+            TokenIsElevated: 0,
+        };
+        let mut returned = 0u32;
+        let ok = GetTokenInformation(
+            token,
+            TokenElevation,
+            &mut elevation as *mut _ as *mut c_void,
+            std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+            &mut returned,
+        );
+        CloseHandle(token);
+        ok != 0 && elevation.TokenIsElevated != 0
+    }
+}
+
+#[cfg(not(windows))]
+pub(crate) fn process_is_elevated() -> bool {
+    true
+}
+
 /// Open `image` read-only and resolve the region `part` selects.
 ///
 /// `None` and `Some(0)` both mean the whole device — the watcher service
@@ -88,17 +174,7 @@ fn region(image: &Path, part: Option<usize>) -> Result<Region> {
                 bail!("--part {n} out of range (1..={})", parts.len());
             }
             let p = &parts[n - 1];
-            let base = p.start_lba * 512;
-            let len = p.num_sectors * 512;
-            let end = base
-                .checked_add(len)
-                .ok_or_else(|| anyhow!("partition geometry overflows u64"))?;
-            if end > src.size() {
-                bail!(
-                    "partition {n} extends past device end: {end} > {} bytes",
-                    src.size()
-                );
-            }
+            let (base, len) = partition_byte_range(p, n, src.size())?;
             let kind = p.kind.clone();
             Ok(Region {
                 src,
@@ -419,17 +495,7 @@ impl Mount {
             bail!("--part {n} out of range (1..={})", parts.len());
         }
         let p = &parts[n - 1];
-        let base = p.start_lba * 512;
-        let len = p.num_sectors * 512;
-        let end = base
-            .checked_add(len)
-            .ok_or_else(|| anyhow!("partition geometry overflows u64"))?;
-        if end > src.size() {
-            bail!(
-                "partition {n} extends past device end: {end} > {} bytes",
-                src.size()
-            );
-        }
+        let (base, len) = partition_byte_range(p, n, src.size())?;
         let kind = p.kind.clone();
 
         let ctx = Box::new(SliceCtx { src, base, len });
@@ -499,7 +565,7 @@ extern "C" fn slice_read_cb(ctx: *mut c_void, buf: *mut c_void, offset: u64, len
     0
 }
 
-#[cfg(all(windows, feature = "mount"))]
+#[cfg_attr(not(all(windows, feature = "mount")), allow(dead_code))]
 extern "C" fn slice_write_cb(
     ctx: *mut c_void,
     buf: *const c_void,
@@ -796,6 +862,7 @@ mod winfsp_adapter {
     /// Skips entries whose names contain NUL bytes (malformed); returns the
     /// first `fs_ext4_setxattr` error, if any.
     fn apply_ea_buffer(fs: *mut fs_ext4_fs_t, cp: &CString, buffer: &[u8]) -> FspResult<()> {
+        let elevated = super::process_is_elevated();
         let mut pos = 0usize;
         loop {
             if pos + 8 > buffer.len() {
@@ -812,6 +879,10 @@ mod winfsp_adapter {
                 break;
             }
             if let Ok(cn) = CString::new(&buffer[name_start..name_end]) {
+                let name = String::from_utf8_lossy(&buffer[name_start..name_end]);
+                if !super::ea_mutation_allowed(&name, elevated) {
+                    return Err(STATUS_ACCESS_DENIED.into());
+                }
                 let value = &buffer[val_start..val_end];
                 if val_len == 0 {
                     let rc = unsafe { fs_ext4_removexattr(fs, cp.as_ptr(), cn.as_ptr()) };
@@ -2225,5 +2296,192 @@ mod experimental_tests {
         let mut mt = args(false);
         mt.luks_passphrase_file = None;
         assert!(Mount::check_experimental(&mt).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod partition_geometry_tests {
+    //! Partition byte ranges come from the logical sector size the
+    //! partition table was parsed under, not a hard-coded 512.
+
+    use super::*;
+    use std::sync::Mutex;
+
+    const SECTOR: usize = 4096;
+    const TOTAL_SECTORS: usize = 512;
+    const PART_START_LBA: u64 = 16;
+    const PART_SECTORS: u64 = 64;
+    const GPT_SIG: &[u8; 8] = b"EFI PART";
+
+    /// A 4Kn block source over an in-memory image, recording writes so a
+    /// slice write can be checked for its device offset.
+    struct FourKnImage {
+        bytes: Mutex<Vec<u8>>,
+        writes: Mutex<Vec<(u64, Vec<u8>)>>,
+    }
+
+    impl FourKnImage {
+        fn new(bytes: Vec<u8>) -> Arc<Self> {
+            Arc::new(Self {
+                bytes: Mutex::new(bytes),
+                writes: Mutex::new(Vec::new()),
+            })
+        }
+    }
+
+    impl BlockSource for FourKnImage {
+        fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<()> {
+            let bytes = self.bytes.lock().unwrap();
+            let start = offset as usize;
+            let end = start + buf.len();
+            if end > bytes.len() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::UnexpectedEof,
+                    "read past end",
+                ));
+            }
+            buf.copy_from_slice(&bytes[start..end]);
+            Ok(())
+        }
+
+        fn size(&self) -> u64 {
+            self.bytes.lock().unwrap().len() as u64
+        }
+
+        fn sector_size(&self) -> u64 {
+            SECTOR as u64
+        }
+
+        fn write_at(&self, offset: u64, buf: &[u8]) -> std::io::Result<()> {
+            let mut bytes = self.bytes.lock().unwrap();
+            let start = offset as usize;
+            let end = start + buf.len();
+            if end > bytes.len() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::UnexpectedEof,
+                    "write past end",
+                ));
+            }
+            bytes[start..end].copy_from_slice(buf);
+            self.writes.lock().unwrap().push((offset, buf.to_vec()));
+            Ok(())
+        }
+    }
+
+    /// A 4Kn GPT image with one partition entry at `start_lba`.
+    fn four_kn_gpt(start_lba: u64, end_lba: u64) -> Vec<u8> {
+        let mut img = vec![0u8; SECTOR * TOTAL_SECTORS];
+        img[510] = 0x55;
+        img[511] = 0xAA;
+        img[446 + 4] = 0xEE; // protective MBR entry
+
+        let hdr = SECTOR;
+        img[hdr..hdr + 8].copy_from_slice(GPT_SIG);
+        img[hdr + 12..hdr + 16].copy_from_slice(&92u32.to_le_bytes());
+        img[hdr + 72..hdr + 80].copy_from_slice(&2u64.to_le_bytes());
+        img[hdr + 80..hdr + 84].copy_from_slice(&1u32.to_le_bytes());
+        img[hdr + 84..hdr + 88].copy_from_slice(&128u32.to_le_bytes());
+
+        let arr = 2 * SECTOR;
+        img[arr..arr + 16].copy_from_slice(&[1u8; 16]);
+        img[arr + 32..arr + 40].copy_from_slice(&start_lba.to_le_bytes());
+        img[arr + 40..arr + 48].copy_from_slice(&end_lba.to_le_bytes());
+        img
+    }
+
+    fn parse_4kn_partition(img: Vec<u8>) -> (Arc<FourKnImage>, partition::Partition) {
+        let src = FourKnImage::new(img);
+        let parts = partition::list_from_source(src.as_ref()).expect("parsing 4Kn GPT");
+        assert_eq!(parts.len(), 1, "got {parts:?}");
+        assert_eq!(parts[0].sector_size, SECTOR as u64);
+        (src, parts[0].clone())
+    }
+
+    #[test]
+    fn four_kn_partition_range_and_write_offset_use_sector_size() {
+        let (src, part) = parse_4kn_partition(four_kn_gpt(
+            PART_START_LBA,
+            PART_START_LBA + PART_SECTORS - 1,
+        ));
+        let (base, len) = partition_byte_range(&part, 1, src.size()).expect("partition range");
+        assert_eq!(base, PART_START_LBA * SECTOR as u64);
+        assert_eq!(len, PART_SECTORS * SECTOR as u64);
+
+        let ctx = SliceCtx {
+            src: src.clone(),
+            base,
+            len,
+        };
+        let payload = b"4kn-write";
+        let mut payload_buf = payload.to_vec();
+        let rc = slice_write_cb(
+            &ctx as *const SliceCtx as *mut c_void,
+            payload_buf.as_mut_ptr() as *const c_void,
+            0x123,
+            payload_buf.len() as u64,
+        );
+        assert_eq!(rc, 0);
+        assert_eq!(
+            src.writes.lock().unwrap().as_slice(),
+            &[(
+                PART_START_LBA * SECTOR as u64 + 0x123,
+                b"4kn-write".to_vec()
+            )]
+        );
+    }
+
+    #[test]
+    fn huge_lba_overflow_is_a_clean_error() {
+        let huge_lba = u64::MAX / SECTOR as u64 + 1;
+        let (src, part) = parse_4kn_partition(four_kn_gpt(huge_lba, huge_lba));
+        let err = partition_byte_range(&part, 1, src.size())
+            .expect_err("overflowing partition start must be refused");
+        assert!(
+            err.to_string().contains("overflow"),
+            "expected an overflow error, got: {err}"
+        );
+    }
+
+    #[test]
+    fn partition_past_device_end_is_a_clean_error() {
+        let (_src, part) = parse_4kn_partition(four_kn_gpt(
+            PART_START_LBA,
+            PART_START_LBA + PART_SECTORS - 1,
+        ));
+        let err = partition_byte_range(&part, 1, 4 * SECTOR as u64)
+            .expect_err("partition extending past device end must be refused");
+        assert!(
+            err.to_string().contains("past device end"),
+            "expected an end-of-device error, got: {err}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod ea_policy_tests {
+    use super::*;
+
+    #[test]
+    fn unprivileged_security_capability_is_refused_and_user_namespace_works() {
+        assert!(
+            !ea_mutation_allowed("security.capability", false),
+            "an unprivileged caller must not set security.capability"
+        );
+        assert!(
+            !ea_mutation_allowed("trusted.overlay.opaque", false),
+            "an unprivileged caller must not set trusted.* attributes"
+        );
+        assert!(
+            !ea_mutation_allowed("system.posix_acl_access", false),
+            "an unprivileged caller must not set POSIX ACL attributes"
+        );
+        assert!(
+            ea_mutation_allowed("user.notes", false),
+            "an unprivileged caller must still be able to set user.* attributes"
+        );
+        assert!(
+            ea_mutation_allowed("security.capability", true),
+            "an elevated caller may set security.* attributes"
+        );
     }
 }

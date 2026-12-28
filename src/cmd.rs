@@ -764,6 +764,11 @@ pub fn getxattr(mt: &MountArgs, path: &str, name: &str) -> Result<()> {
 
 pub fn setxattr(mt: &MountArgs, path: &str, name: &str, value: &[u8]) -> Result<()> {
     let m = Mount::open_rw(mt, true)?;
+    if !crate::mount::ea_mutation_allowed(name, crate::mount::process_is_elevated()) {
+        bail!(
+            "setting extended attribute {name:?} requires an elevated process (unprivileged callers may only set user.* attributes)"
+        );
+    }
     let cp = CString::new(path).context("path contains NUL byte")?;
     let cn = CString::new(name).context("name contains NUL byte")?;
     let rc = unsafe {
@@ -783,6 +788,11 @@ pub fn setxattr(mt: &MountArgs, path: &str, name: &str, value: &[u8]) -> Result<
 
 pub fn removexattr(mt: &MountArgs, path: &str, name: &str) -> Result<()> {
     let m = Mount::open_rw(mt, true)?;
+    if !crate::mount::ea_mutation_allowed(name, crate::mount::process_is_elevated()) {
+        bail!(
+            "removing extended attribute {name:?} requires an elevated process (unprivileged callers may only remove user.* attributes)"
+        );
+    }
     let cp = CString::new(path).context("path contains NUL byte")?;
     let cn = CString::new(name).context("name contains NUL byte")?;
     let rc = unsafe { fs_ext4_removexattr(m.fs, cp.as_ptr(), cn.as_ptr()) };

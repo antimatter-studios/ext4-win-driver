@@ -185,6 +185,8 @@ enum Cmd {
     /// Set (create or replace) an extended attribute. The value is taken from
     /// the `--value` flag (UTF-8 string) or from stdin when `--stdin` is set.
     /// The name must include its namespace prefix (e.g. `user.myattr`).
+    /// Unprivileged callers may only set `user.*`; other namespaces need an
+    /// elevated process.
     Setxattr {
         #[command(flatten)]
         mt: MountArgs,
@@ -198,6 +200,8 @@ enum Cmd {
         stdin: bool,
     },
     /// Remove an extended attribute. The name must include its namespace prefix.
+    /// Unprivileged callers may only remove `user.*`; other namespaces need an
+    /// elevated process.
     Removexattr {
         #[command(flatten)]
         mt: MountArgs,
