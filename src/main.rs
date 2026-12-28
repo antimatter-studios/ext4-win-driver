@@ -35,7 +35,7 @@ impl FsBackend for Ext4Backend {
     const FILE_EXTENSION: &'static str = "img";
 
     fn detect(bytes: &[u8]) -> bool {
-        probe::is_ext4(bytes)
+        probe::is_supported_volume(bytes)
     }
 }
 
@@ -463,5 +463,34 @@ fn main() -> Result<()> {
         Cmd::Watch => winfsp_fs_skeleton::watch::run::<Ext4Backend>(),
         #[cfg(windows)]
         Cmd::Service => winfsp_fs_skeleton::service::run::<Ext4Backend>(),
+    }
+}
+
+#[cfg(test)]
+mod detect_tests {
+    use super::*;
+
+    fn luks_header(version: u16) -> Vec<u8> {
+        let mut bytes = vec![0u8; 4096];
+        bytes[..6].copy_from_slice(b"LUKS\xba\xbe");
+        bytes[6..8].copy_from_slice(&version.to_be_bytes());
+        bytes
+    }
+
+    #[test]
+    fn the_service_detects_luks2_and_ext4_only() {
+        assert!(
+            <Ext4Backend as FsBackend>::detect(&luks_header(2)),
+            "a LUKS2 volume must be auto-detected"
+        );
+        assert!(
+            !<Ext4Backend as FsBackend>::detect(&luks_header(1)),
+            "LUKS1 is unsupported and must not be claimed"
+        );
+        let mut ext4 = vec![0u8; 4096];
+        ext4[1024 + 0x38] = 0x53;
+        ext4[1024 + 0x38 + 1] = 0xEF;
+        assert!(<Ext4Backend as FsBackend>::detect(&ext4));
+        assert!(!<Ext4Backend as FsBackend>::detect(&[0u8; 4096]));
     }
 }

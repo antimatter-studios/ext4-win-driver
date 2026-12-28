@@ -204,9 +204,21 @@ pub fn info(mt: &MountArgs) -> Result<()> {
     let last_mounted = cchar_slice_to_string(&vi.last_mounted);
 
     let bs = vi.block_size as u64;
-    let used_bytes = (vi.total_blocks - vi.free_blocks) * bs;
-    let free_bytes = vi.free_blocks * bs;
-    let total_bytes = vi.total_blocks * bs;
+    let used_blocks = vi
+        .total_blocks
+        .checked_sub(vi.free_blocks)
+        .ok_or_else(|| anyhow::anyhow!("volume free blocks exceed total blocks"))?;
+    let used_bytes = used_blocks
+        .checked_mul(bs)
+        .ok_or_else(|| anyhow::anyhow!("volume used bytes overflow u64"))?;
+    let free_bytes = vi
+        .free_blocks
+        .checked_mul(bs)
+        .ok_or_else(|| anyhow::anyhow!("volume free bytes overflow u64"))?;
+    let total_bytes = vi
+        .total_blocks
+        .checked_mul(bs)
+        .ok_or_else(|| anyhow::anyhow!("volume total bytes overflow u64"))?;
 
     println!("label:          {label:?}");
     println!("uuid:           {}", format_uuid(&vi.uuid));
@@ -216,10 +228,7 @@ pub fn info(mt: &MountArgs) -> Result<()> {
         "total:          {total_bytes} bytes ({} blocks)",
         vi.total_blocks
     );
-    println!(
-        "used:           {used_bytes} bytes ({} blocks)",
-        vi.total_blocks - vi.free_blocks
-    );
+    println!("used:           {used_bytes} bytes ({used_blocks} blocks)");
     println!(
         "free:           {free_bytes} bytes ({} blocks)",
         vi.free_blocks
@@ -431,7 +440,7 @@ pub fn cat(mt: &MountArgs, path: &str, offset: u64, length: Option<u64>) -> Resu
     }
 
     let end = length
-        .map(|l| (offset + l).min(attr.size))
+        .map(|l| offset.saturating_add(l).min(attr.size))
         .unwrap_or(attr.size);
     if offset >= end {
         return Ok(());

@@ -49,21 +49,20 @@ param(
 $ErrorActionPreference = 'Stop'
 
 # ----------------------------------------------------------------------------
-# Locate ext4.exe. Installed copy lives next to this script in Program Files;
-# fall back to PATH for dev runs.
+# Locate ext4.exe. The installed copy lives next to this script in Program
+# Files; the known Program Files path is the only fallback before failing.
+# Never resolve ext4.exe through PATH, where a directory earlier on the
+# search path could supply a different binary.
 # ----------------------------------------------------------------------------
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
-$exeNextToScript = Join-Path $scriptDir 'ext4.exe'
-
-if (Test-Path $exeNextToScript) {
-    $ext4Exe = $exeNextToScript
-} else {
-    $cmd = Get-Command ext4.exe -ErrorAction SilentlyContinue
-    if (-not $cmd) {
-        Write-Error "ext4.exe not found next to this script ($scriptDir) or on PATH."
-        exit 1
-    }
-    $ext4Exe = $cmd.Source
+$exeCandidates = @(
+    (Join-Path $scriptDir 'ext4.exe'),
+    (Join-Path (Join-Path $env:ProgramFiles 'ext4-win-driver') 'ext4.exe')
+)
+$ext4Exe = $exeCandidates | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+if (-not $ext4Exe) {
+    Write-Error "ext4.exe not found next to this script ($scriptDir) or in Program Files."
+    exit 1
 }
 
 # ----------------------------------------------------------------------------
