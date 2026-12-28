@@ -66,9 +66,54 @@ fn auto_mount_is_read_only_by_default_and_permissions_are_documented() {
     );
     let lower = README.to_lowercase();
     assert!(
-        lower.contains("linux ownership and permissions are not applied")
-            || lower.contains("linux permissions are not applied"),
-        "README must state that Linux ownership and permissions are not applied"
+        lower.contains("security descriptor")
+            && lower.contains("mode bits")
+            && lower.contains("posix acl"),
+        "README must document how Linux mode bits map to Windows access control"
+    );
+    assert!(
+        !lower.contains("linux ownership and permissions are not applied"),
+        "README must not claim Linux permissions are ignored"
+    );
+}
+
+#[test]
+fn winfsp_access_control_uses_real_descriptors_and_enforces_access() {
+    assert!(
+        !MOUNT_RS.contains("sz_security_descriptor: 0"),
+        "get_security_by_name still returns a permissive empty descriptor"
+    );
+    assert!(
+        MOUNT_RS.contains("fn build_security_descriptor("),
+        "mount.rs must build a per-entry self-relative security descriptor"
+    );
+    assert!(
+        MOUNT_RS.contains("fn validate_self_relative_security_descriptor("),
+        "caller-supplied security descriptors must be validated"
+    );
+    assert!(
+        MOUNT_RS.contains("fn check_requested_access("),
+        "requested access rights must be checked against ext4 mode bits"
+    );
+    assert!(
+        MOUNT_RS.contains("fn get_security("),
+        "open handles must report their security descriptor"
+    );
+    let set_security = MOUNT_RS
+        .find("fn set_security(")
+        .expect("mount.rs must implement set_security");
+    let set_body = &MOUNT_RS[set_security..];
+    let end = set_body
+        .find("fn ")
+        .map(|i| i + set_body[i..].find('}').unwrap_or(0))
+        .unwrap_or(set_body.len());
+    assert!(
+        set_body[..end].contains("STATUS_NOT_SUPPORTED"),
+        "set_security must report unsupported rather than returning false success"
+    );
+    assert!(
+        MOUNT_RS.contains("security_descriptors"),
+        "create-supplied descriptors must be retained for get_security"
     );
 }
 

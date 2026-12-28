@@ -2485,3 +2485,117 @@ mod ea_policy_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod access_control_tests {
+    use super::*;
+
+    const TEST_USER_SID: [u8; 28] = [
+        1, 5, 0, 0, 0, 0, 0, 5, 21, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 232, 3, 0, 0,
+    ];
+
+    fn sd_parts(sd: &[u8]) -> (Vec<u8>, Vec<(u32, Vec<u8>)>) {
+        let owner_off = u32::from_le_bytes(sd[4..8].try_into().unwrap()) as usize;
+        let owner_len = 8 + 4 * sd[owner_off + 1] as usize;
+        let owner = sd[owner_off..owner_off + owner_len].to_vec();
+        let dacl_off = u32::from_le_bytes(sd[16..20].try_into().unwrap()) as usize;
+        let count = u16::from_le_bytes([sd[dacl_off + 4], sd[dacl_off + 5]]) as usize;
+        let mut aces = Vec::new();
+        let mut pos = dacl_off + 8;
+        for _ in 0..count {
+            let len = u16::from_le_bytes([sd[pos + 2], sd[pos + 3]]) as usize;
+            let mask = u32::from_le_bytes(sd[pos + 4..pos + 8].try_into().unwrap());
+            let sid = sd[pos + 8..pos + len].to_vec();
+            aces.push((mask, sid));
+            pos += len;
+        }
+        (owner, aces)
+    }
+
+    fn rights_for(aces: &[(u32, Vec<u8>)], sid: &[u8]) -> u32 {
+        aces.iter()
+            .filter(|(_, s)| s.as_slice() == sid)
+            .fold(0, |acc, (mask, _)| acc | mask)
+    }
+
+    #[test]
+    fn mode_0600_file_is_owner_only_and_not_everyone_readable() {
+        let sd = build_security_descriptor(&TEST_USER_SID, 1000, 1000, 0o600, false);
+        assert!(validate_self_relative_security_descriptor(&sd));
+        let (owner, aces) = sd_parts(&sd);
+        assert_eq!(owner.as_slice(), &TEST_USER_SID);
+        assert_eq!(rights_for(&aces, &SID_SYSTEM), FILE_ALL_ACCESS);
+        assert_eq!(rights_for(&aces, &SID_ADMINISTRATORS), FILE_ALL_ACCESS);
+        let owner_rights = rights_for(&aces, &TEST_USER_SID);
+        assert_ne!(owner_rights & FILE_READ_DATA, 0, "owner may read");
+        assert_ne!(owner_rights & FILE_WRITE_DATA, 0, "owner may write");
+        assert_eq!(owner_rights & FILE_EXECUTE, 0, "0600 has no execute bit");
+        assert_eq!(rights_for(&aces, &SID_AUTHENTICATED_USERS) & FILE_READ_DATA, 0);
+        assert_eq!(rights_for(&aces, &SID_EVERYONE) & FILE_READ_DATA, 0);
+    }
+
+    #[test]
+    fn mode_0644_grants_others_read_but_not_write() {
+        let sd = build_security_descriptor(&TEST_USER_SID, 1000, 1000, 0o644, false);
+        let (_, aces) = sd_parts(&sd);
+        let owner = rights_for(&aces, &TEST_USER_SID);
+        assert_ne!(owner & FILE_READ_DATA, 0);
+        assert_ne!(owner & FILE_WRITE_DATA, 0);
+        let other = rights_for(&aces, &SID_EVERYONE);
+        assert_ne!(other & FILE_READ_DATA, 0, "other may read 0644");
+        assert_eq!(other & FILE_WRITE_DATA, 0, "other may not write 0644");
+        assert_eq!(rights_for(&aces, &SID_SYSTEM), FILE_ALL_ACCESS);
+        assert_eq!(rights_for(&aces, &SID_ADMINISTRATORS), FILE_ALL_ACCESS);
+    }
+
+    #[test]
+    fn mode_0700_directory_denies_traverse_to_non_owner() {
+        let sd = build_security_descriptor(&TEST_USER_SID, 1000, 1000, 0o700, true);
+        let (_, aces) = sd_parts(&sd);
+        let owner = rights_for(&aces, &TEST_USER_SID);
+        assert_ne!(owner & FILE_LIST_DIRECTORY, 0);
+        assert_ne!(owner & FILE_TRAVERSE, 0);
+        let other = rights_for(&aces, &SID_EVERYONE);
+        assert_eq!(other & FILE_LIST_DIRECTORY, 0);
+        assert_eq!(other & FILE_TRAVERSE, 0);
+    }
+
+    #[test]
+    fn root_owned_0600_file_is_owned_by_administrators() {
+        let sd = build_security_descriptor(&TEST_USER_SID, 0, 0, 0o600, false);
+        let (owner, aces) = sd_parts(&sd);
+        assert_eq!(owner.as_slice(), &SID_ADMINISTRATORS);
+        assert_eq!(rights_for(&aces, &TEST_USER_SID) & FILE_READ_DATA, 0);
+        assert_eq!(rights_for(&aces, &SID_EVERYONE) & FILE_READ_DATA, 0);
+        assert_eq!(rights_for(&aces, &SID_ADMINISTRATORS), FILE_ALL_ACCESS);
+        assert_eq!(rights_for(&aces, &SID_SYSTEM), FILE_ALL_ACCESS);
+    }
+
+    #[test]
+    fn requested_access_is_checked_against_mode_bits() {
+        assert!(check_requested_access(FILE_READ_DATA, 0o444, false));
+        assert!(!check_requested_access(FILE_WRITE_DATA, 0o444, false));
+        assert!(check_requested_access(FILE_READ_DATA, 0o600, false));
+        assert!(check_requested_access(FILE_WRITE_DATA, 0o600, false));
+        assert!(!check_requested_access(FILE_READ_DATA, 0o000, false));
+        assert!(!check_requested_access(FILE_WRITE_DATA, 0o000, false));
+        assert!(check_requested_access(FILE_LIST_DIRECTORY | FILE_TRAVERSE, 0o755, true));
+        assert!(!check_requested_access(FILE_TRAVERSE, 0o644, true));
+        assert!(check_requested_access(0x0010_0080, 0o000, false));
+    }
+
+    #[test]
+    fn invalid_security_descriptors_are_rejected() {
+        let sd = build_security_descriptor(&TEST_USER_SID, 1000, 1000, 0o600, false);
+        assert!(validate_self_relative_security_descriptor(&sd));
+        assert!(!validate_self_relative_security_descriptor(&sd[..12]));
+        let mut absolute = sd.clone();
+        absolute[2] &= !0x80;
+        absolute[3] &= !0x80;
+        assert!(!validate_self_relative_security_descriptor(&absolute));
+        let mut bad_dacl = sd.clone();
+        let dacl_off = u32::from_le_bytes(bad_dacl[16..20].try_into().unwrap()) as usize;
+        bad_dacl[dacl_off + 2..dacl_off + 4].copy_from_slice(&u16::MAX.to_le_bytes());
+        assert!(!validate_self_relative_security_descriptor(&bad_dacl));
+    }
+}
