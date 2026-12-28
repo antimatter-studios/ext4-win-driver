@@ -61,6 +61,92 @@ struct Region {
     kind: String,
 }
 
+/// Resolve partition `part_n`'s byte offset and length within a device of
+/// `device_size` bytes, using the logical sector size recorded on `p`.
+///
+/// Every multiplication and addition is checked: an adversarial partition
+/// table whose LBA or sector count overflows `u64`, or whose end lies past
+/// the device, is refused with an error instead of wrapping or panicking.
+fn partition_byte_range(
+    p: &partition::Partition,
+    part_n: usize,
+    device_size: u64,
+) -> Result<(u64, u64)> {
+    if p.sector_size == 0 || !p.sector_size.is_power_of_two() {
+        bail!(
+            "partition {part_n} has implausible logical sector size: {}",
+            p.sector_size
+        );
+    }
+    let base = p
+        .start_lba
+        .checked_mul(p.sector_size)
+        .ok_or_else(|| anyhow!("partition {part_n} start offset overflows u64"))?;
+    let len = p
+        .num_sectors
+        .checked_mul(p.sector_size)
+        .ok_or_else(|| anyhow!("partition {part_n} length overflows u64"))?;
+    let end = base
+        .checked_add(len)
+        .ok_or_else(|| anyhow!("partition {part_n} end offset overflows u64"))?;
+    if end > device_size {
+        bail!(
+            "partition {part_n} extends past device end: {end} > {device_size} bytes"
+        );
+    }
+    Ok((base, len))
+}
+
+/// Whether a caller with the given elevation may set or remove the xattr
+/// named `name`.
+///
+/// Unprivileged callers are restricted to the `user.*` namespace so a
+/// Windows user cannot rewrite attributes Linux interprets with elevated
+/// trust (`security.*`, `trusted.*`, POSIX ACLs under `system.*`). An
+/// elevated process may mutate any namespace.
+pub(crate) fn ea_mutation_allowed(name: &str, elevated: bool) -> bool {
+    elevated || name.starts_with("user.")
+}
+
+/// Whether the current process runs with an elevated Windows token.
+///
+/// The non-Windows host build is the CLI convenience path, not the WinFsp
+/// mount surface; it has no Windows token to inspect, so it is left
+/// unrestricted.
+#[cfg(windows)]
+pub(crate) fn process_is_elevated() -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::Security::{
+        GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY,
+    };
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    unsafe {
+        let mut token: HANDLE = std::ptr::null_mut();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+            return false;
+        }
+        let mut elevation = TOKEN_ELEVATION {
+            TokenIsElevated: 0,
+        };
+        let mut returned = 0u32;
+        let ok = GetTokenInformation(
+            token,
+            TokenElevation,
+            &mut elevation as *mut _ as *mut c_void,
+            std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+            &mut returned,
+        );
+        CloseHandle(token);
+        ok != 0 && elevation.TokenIsElevated != 0
+    }
+}
+
+#[cfg(not(windows))]
+pub(crate) fn process_is_elevated() -> bool {
+    true
+}
+
 /// Open `image` read-only and resolve the region `part` selects.
 ///
 /// `None` and `Some(0)` both mean the whole device — the watcher service
@@ -88,17 +174,7 @@ fn region(image: &Path, part: Option<usize>) -> Result<Region> {
                 bail!("--part {n} out of range (1..={})", parts.len());
             }
             let p = &parts[n - 1];
-            let base = p.start_lba * 512;
-            let len = p.num_sectors * 512;
-            let end = base
-                .checked_add(len)
-                .ok_or_else(|| anyhow!("partition geometry overflows u64"))?;
-            if end > src.size() {
-                bail!(
-                    "partition {n} extends past device end: {end} > {} bytes",
-                    src.size()
-                );
-            }
+            let (base, len) = partition_byte_range(p, n, src.size())?;
             let kind = p.kind.clone();
             Ok(Region {
                 src,
@@ -419,17 +495,7 @@ impl Mount {
             bail!("--part {n} out of range (1..={})", parts.len());
         }
         let p = &parts[n - 1];
-        let base = p.start_lba * 512;
-        let len = p.num_sectors * 512;
-        let end = base
-            .checked_add(len)
-            .ok_or_else(|| anyhow!("partition geometry overflows u64"))?;
-        if end > src.size() {
-            bail!(
-                "partition {n} extends past device end: {end} > {} bytes",
-                src.size()
-            );
-        }
+        let (base, len) = partition_byte_range(p, n, src.size())?;
         let kind = p.kind.clone();
 
         let ctx = Box::new(SliceCtx { src, base, len });
@@ -499,7 +565,7 @@ extern "C" fn slice_read_cb(ctx: *mut c_void, buf: *mut c_void, offset: u64, len
     0
 }
 
-#[cfg(all(windows, feature = "mount"))]
+#[cfg_attr(not(all(windows, feature = "mount")), allow(dead_code))]
 extern "C" fn slice_write_cb(
     ctx: *mut c_void,
     buf: *const c_void,
@@ -796,6 +862,7 @@ mod winfsp_adapter {
     /// Skips entries whose names contain NUL bytes (malformed); returns the
     /// first `fs_ext4_setxattr` error, if any.
     fn apply_ea_buffer(fs: *mut fs_ext4_fs_t, cp: &CString, buffer: &[u8]) -> FspResult<()> {
+        let elevated = super::process_is_elevated();
         let mut pos = 0usize;
         loop {
             if pos + 8 > buffer.len() {
@@ -812,6 +879,10 @@ mod winfsp_adapter {
                 break;
             }
             if let Ok(cn) = CString::new(&buffer[name_start..name_end]) {
+                let name = String::from_utf8_lossy(&buffer[name_start..name_end]);
+                if !super::ea_mutation_allowed(&name, elevated) {
+                    return Err(STATUS_ACCESS_DENIED.into());
+                }
                 let value = &buffer[val_start..val_end];
                 if val_len == 0 {
                     let rc = unsafe { fs_ext4_removexattr(fs, cp.as_ptr(), cn.as_ptr()) };
