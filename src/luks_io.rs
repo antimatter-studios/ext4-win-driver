@@ -273,4 +273,31 @@ mod tests {
         let text = format!("{err:#}");
         assert!(text.contains("passphrase file"), "got: {text}");
     }
+
+    #[test]
+    fn a_non_regular_passphrase_file_is_refused() {
+        let s = scratch("directory");
+        let dir = s.0.join("a-directory");
+        std::fs::create_dir_all(&dir).unwrap();
+        let err = read_passphrase(&args_with_file(Some(dir))).unwrap_err();
+        let text = format!("{err:#}");
+        assert!(
+            text.contains("regular file"),
+            "a non-regular passphrase file should be refused by name, got: {text}"
+        );
+    }
+
+    #[test]
+    fn an_oversized_passphrase_file_is_refused() {
+        let s = scratch("oversized");
+        let p = s.0.join("huge.txt");
+        let bytes = vec![b'a'; 1024 * 1024 + 1];
+        std::fs::write(&p, &bytes).unwrap();
+        let err = read_passphrase(&args_with_file(Some(p))).unwrap_err();
+        let text = format!("{err:#}");
+        assert!(
+            text.contains("larger") || text.contains("too large"),
+            "an oversized passphrase file should be refused by name, got: {text}"
+        );
+    }
 }
