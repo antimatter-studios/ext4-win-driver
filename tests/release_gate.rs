@@ -12,8 +12,9 @@
 //!   Files.
 //! - The release calls it with the installer it just built, and attaches
 //!   to the GitHub release only from a job that needs that run.
-//! - A winget job, after the attach, submits the new version, and only
-//!   when a token for it is configured.
+//! - Winget submission is deliberately local, after the owner decides (#93):
+//!   the release has no winget job and never syncs or submits automatically;
+//!   the local script and its docs are the trigger.
 
 use std::fs;
 use std::path::PathBuf;
@@ -100,56 +101,51 @@ fn the_release_attaches_only_what_the_installed_matrix_passed() {
     );
 }
 
-#[test]
-fn winget_is_submitted_after_the_attach_and_only_with_a_token() {
-    let release = read(".github/workflows/release.yml");
-    let winget = job(&release, "winget").expect("release.yml has no winget job");
-    assert!(
-        winget.contains("attach"),
-        "the winget job does not wait for the attach"
-    );
-    assert!(
-        winget.contains("WINGET_TOKEN"),
-        "the winget job reads no WINGET_TOKEN"
-    );
-    assert!(
-        winget.contains("wingetcreate"),
-        "the winget job does not use wingetcreate to submit the new version"
-    );
+/// The non-comment lines of a file, so a guard about what a workflow runs
+/// does not trip over a comment explaining what it deliberately does not run.
+fn code_lines(text: &str) -> Vec<&str> {
+    text.lines()
+        .map(str::trim)
+        .filter(|line| !line.starts_with('#'))
+        .collect()
 }
 
 #[test]
-fn a_fork_sync_failure_warns_without_failing_the_winget_job() {
-    // #93: `gh repo sync` leaves $LASTEXITCODE non-zero, and GitHub's pwsh
-    // wrapper exits with it even when the step only meant to warn, so the
-    // submit step was skipped. A failed sync is best-effort and must exit 0.
+fn the_release_does_not_submit_to_winget_automatically() {
     let release = read(".github/workflows/release.yml");
-    let winget = job(&release, "winget").expect("release.yml has no winget job");
-    let sync = winget
-        .split("- name: sync the winget-pkgs fork")
-        .nth(1)
-        .expect("the winget job has no fork sync step");
-    let sync = sync
-        .split("- name: submit, or say why not")
-        .next()
-        .unwrap();
-    let script = sync
-        .split("run: |\n")
-        .nth(1)
-        .expect("the sync step runs no script")
-        .split("\n\n")
-        .next()
-        .unwrap();
-    let after_sync = script
-        .split("gh repo sync")
-        .nth(1)
-        .expect("the sync step never runs gh repo sync");
     assert!(
-        after_sync.trim_end().ends_with("exit 0"),
-        "the fork sync step can still end with gh repo sync's non-zero exit status"
+        job(&release, "winget").is_none(),
+        "release.yml still has a winget job that submits automatically"
     );
     assert!(
-        sync.contains("workflow scope"),
-        "the sync warning does not name the workflow scope a fork sync can lack"
+        !code_lines(&release)
+            .iter()
+            .any(|l| l.contains("WINGET_TOKEN")),
+        "release.yml still passes WINGET_TOKEN to an automatic winget step"
+    );
+    assert!(
+        !code_lines(&release)
+            .iter()
+            .any(|l| l.contains("submit-winget.sh")),
+        "release.yml still runs scripts/submit-winget.sh automatically"
+    );
+    assert!(
+        !code_lines(&release).iter().any(|l| l.contains("gh repo sync")),
+        "release.yml still syncs the winget-pkgs fork in the pipeline"
+    );
+    assert!(
+        release.contains("scripts/submit-winget.sh"),
+        "release.yml does not say how to submit locally after the owner decides"
+    );
+
+    let script = read("scripts/submit-winget.sh");
+    assert!(
+        script.contains("submit-winget.sh TAG"),
+        "the local winget submission script is missing"
+    );
+    let docs = read("winget/README.md");
+    assert!(
+        docs.contains("scripts/submit-winget.sh"),
+        "winget/README.md does not document the local submission command"
     );
 }
