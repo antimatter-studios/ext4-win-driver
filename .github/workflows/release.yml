@@ -95,64 +95,14 @@ jobs:
           fi
           gh release upload "$TAG" dist/*-Setup.exe dist/*.msi --repo "$GITHUB_REPOSITORY" --clobber
 
-  # WINGET, after the release holds the installers it will point at. The
-  # package was registered by hand (microsoft/winget-pkgs#372167); every
-  # later version is submitted from here, by wingetcreate, as a pull request
-  # from the fork the token can push to. Without WINGET_TOKEN the job says so
-  # and stops: a release is not failed for a submission nobody configured.
-  winget:
-    name: submit the new version to winget
-    needs: [attach]
-    if: startsWith(github.ref, 'refs/tags/v')
-    runs-on: windows-latest
-    permissions:
-      contents: read
-    env:
-      # Only whether there is a token: a step's `if` cannot read secrets. The
-      # token itself is given to the two steps that use it, not to the job.
-      HAS_WINGET_TOKEN: ${{ secrets.WINGET_TOKEN != '' }}
-    steps:
-      - uses: actions/checkout@v4
-      # THE FORK OUTLIVES THE TOKEN. wingetcreate submits from the token
-      # user's `winget-pkgs` fork, and refuses once that fork has fallen
-      # behind `microsoft/winget-pkgs` — the v0.3.0 run failed with
-      # "The forked repository could not be synced with the upstream
-      # commits". Syncing it here first is what makes the next tag submit
-      # itself without anyone opening GitHub to press "Sync fork".
-      - name: sync the winget-pkgs fork
-        if: env.HAS_WINGET_TOKEN == 'true'
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ secrets.WINGET_TOKEN }}
-        run: |
-          $ErrorActionPreference = 'Continue'
-          $me = gh api user --jq .login
-          if (-not $me) {
-            Write-Host "::warning::the WINGET_TOKEN could not name its user; wingetcreate will report the fork itself"
-            exit 0
-          }
-          Write-Host "syncing $me/winget-pkgs with microsoft/winget-pkgs (master)"
-          $sync = gh repo sync "$me/winget-pkgs" --source microsoft/winget-pkgs --branch master 2>&1 | Out-String
-          $status = $LASTEXITCODE
-          if ($sync.Trim()) { Write-Host $sync.TrimEnd() }
-          if ($status -ne 0) {
-            if ($sync -match 'workflow changes|workflow scope') {
-              Write-Host "::warning::$me/winget-pkgs could not be synced because the WINGET_TOKEN lacks the workflow scope upstream workflow changes need; add the workflow scope to the token saved as WINGET_TOKEN (gh auth refresh -s workflow). wingetcreate will try the same sync and report it"
-            } else {
-              Write-Host "::warning::$me/winget-pkgs could not be synced; wingetcreate will try the same sync and report it"
-            }
-          }
-          # A native command's exit status survives Write-Host, and the pwsh
-          # wrapper exits with it (#93): this pre-sync is best-effort, so end
-          # the step at zero and let the submit step run either way.
-          exit 0
-
-      # wingetcreate runs holding the token, so the script checks the newest
-      # one against the SHA-256 its publisher's release lists before it runs,
-      # and retries the downloads (tests/verified_wingetcreate.rs).
-      - name: submit, or say why not
-        shell: bash
-        env:
-          WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
-          GITHUB_API_TOKEN: ${{ github.token }}
-        run: bash scripts/submit-winget.sh "$GITHUB_REF_NAME"
+  # NO WINGET JOB HERE, DELIBERATELY (#93, owner decision 2026-12-29):
+  # pipelines never get permission to auto-reply to winget, just like they
+  # never do with Homebrew. The release workflow builds, verifies and attaches
+  # the installers; after the owner decides to submit a release to winget, a
+  # maintainer or agent triggers it locally:
+  #
+  #   bash scripts/submit-winget.sh vX.Y.Z
+  #
+  # The script syncs the winget-pkgs fork with a local token (WINGET_TOKEN or
+  # `gh auth token`), verifies the newest wingetcreate, and opens the update
+  # PR. No release job syncs the fork or holds a WINGET_TOKEN secret.
