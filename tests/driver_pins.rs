@@ -54,26 +54,46 @@ fn chores_var(chores: &str, key: &str) -> String {
         .unwrap_or_else(|| panic!("chores.yml declares no {key}"))
 }
 
-/// The version of the single `[[package]]` named `crate_name` in Cargo.lock.
+/// The version of the single path-resolved `[[package]]` named `crate_name`
+/// in Cargo.lock.
+///
+/// The sibling checkout has no `source` line. A crates.io copy can also
+/// appear when a dependency brings its own (winfsp-fs-skeleton 0.3.1 pulls
+/// rust-disk-partitions 0.9, which pulls rust-fs-core 0.7.2); the path copy
+/// is the sibling that `chores.yml` checks out, and there must be exactly
+/// one of it.
 fn locked_version(lock: &str, crate_name: &str) -> String {
-    let wanted = format!("name = \"{crate_name}\"");
-    let lines: Vec<&str> = lock.lines().collect();
-    let mut found: Vec<String> = lines
-        .windows(2)
-        .filter(|pair| pair[0].trim() == wanted)
-        .map(|pair| {
-            pair[1]
-                .trim()
-                .strip_prefix("version = \"")
-                .and_then(|l| l.strip_suffix('"'))
-                .unwrap_or_else(|| panic!("Cargo.lock: {crate_name} has no version line"))
-                .to_string()
+    let mut found: Vec<String> = lock
+        .split("[[package]]")
+        .skip(1)
+        .filter_map(|block| {
+            let mut name = None;
+            let mut version = None;
+            let mut path = true;
+            for line in block.lines().map(str::trim) {
+                if let Some(value) = line.strip_prefix("name = \"") {
+                    name = value.strip_suffix('"');
+                } else if let Some(value) = line.strip_prefix("version = \"") {
+                    version = value.strip_suffix('"');
+                } else if line.starts_with("source = ") {
+                    path = false;
+                }
+            }
+            if path && name == Some(crate_name) {
+                Some(
+                    version
+                        .unwrap_or_else(|| panic!("Cargo.lock: {crate_name} has no version line"))
+                        .to_string(),
+                )
+            } else {
+                None
+            }
         })
         .collect();
     assert_eq!(
         found.len(),
         1,
-        "Cargo.lock should hold exactly one {crate_name}, found {found:?}"
+        "Cargo.lock should hold exactly one path-resolved {crate_name}, found {found:?}"
     );
     found.remove(0)
 }
