@@ -357,8 +357,8 @@ dependencies = [
  "clap",
  "ctrlc",
  "rpassword",
- "rust-disk-partitions",
- "rust-fs-core",
+ "rust-disk-partitions 0.7.1",
+ "rust-fs-core 0.3.12",
  "rust-fs-ext4",
  "sha2",
  "widestring",
@@ -716,7 +716,26 @@ dependencies = [
  "base64",
  "crc32fast",
  "pbkdf2",
- "rust-fs-core",
+ "rust-fs-core 0.3.12",
+ "serde",
+ "serde_json",
+ "sha2",
+ "xts-mode",
+ "zeroize",
+]
+
+[[package]]
+name = "rust-disk-partitions"
+version = "0.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "997bf12883f823ed8fd96299cc7f005db16643308bd8b700ea67e37de7246893"
+dependencies = [
+ "aes",
+ "argon2",
+ "base64",
+ "crc32fast",
+ "pbkdf2",
+ "rust-fs-core 0.7.2",
  "serde",
  "serde_json",
  "sha2",
@@ -729,6 +748,16 @@ name = "rust-fs-core"
 version = "0.3.12"
 
 [[package]]
+name = "rust-fs-core"
+version = "0.7.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "42b5df30fd9f9401cb623ac911d32029e1459fc848a8b896b4d32eb9e1a49cc9"
+dependencies = [
+ "serde",
+ "sha2",
+]
+
+[[package]]
 name = "rust-fs-ext4"
 version = "0.8.0"
 dependencies = [
@@ -736,7 +765,7 @@ dependencies = [
  "caseless",
  "crc32c",
  "js-sys",
- "rust-fs-core",
+ "rust-fs-core 0.3.12",
  "unicode-normalization",
 ]
 
@@ -1230,10 +1259,11 @@ dependencies = [
 
 [[package]]
 name = "winfsp-fs-skeleton"
-version = "0.2.2"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "ctrlc",
+ "rust-disk-partitions 0.9.0",
  "windows-service",
  "windows-sys 0.61.2",
 ]
